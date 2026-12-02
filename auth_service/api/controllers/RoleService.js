@@ -9,6 +9,7 @@ var util = require('util');
 const env_config = require('../../env_config.js');
 const node_funcs = require('../../node_funcs.js');
 const UserService = require('./UserService.js');
+const admin_guard = require('../helpers/admin_guard.js');
 
 const log = node_funcs.log;
 
@@ -124,72 +125,56 @@ exports.add_role_user = function(args, res, next) {
     })
 }
 
-exports.create_role = function(args, res, next) {
+exports.create_role = async function(args, res, next) {
     var desired_users = _.isUndefined(args.data.value.users) ? [] : args.data.value.users;
     var desired_groups = _.isUndefined(args.data.value.groups) ? [] : args.data.value.groups;
     var desired_perms = _.isUndefined(args.data.value.permissions) ? [] : args.data.value.permissions;
 
-    validate_users_and_groups(desired_users, desired_groups).
-    then(result => {
-        if (result.valid == true) {
-          if(args.data.value.name){
-            Promise.join(
-                login_helper.ensure_users(result.usernames), // swanchr
-                login_helper.ensure_groups(result.groupnames), // ingenium-dev
-                get_permissions(desired_perms), // 4
-                make_role(args.data.value.name, args.data.value.description, args.data.value.venue_group_id), // ROLE_ANOTHER, This is a test role
-                (users, groups, permissions, role) => {
-                    // if arg permissions.length > 0 and permissions not defined  => could not set permissions
-                    // if args permissions.length >0 and permissions.length != args permissions length => one or more permissions do not exist
-                    if (desired_perms.length > 0 && !permissions) {
-                        let msg = "create_role: Couldn't set permissions";
-                        log.critical(msg);
-                        res.status(500).json({message: msg});
-                    } else if (desired_perms.length > 0 && (permissions.length != desired_perms.length)) {
-                        var permids = _.map(permissions, function(perm) { return perm.id});
-                        var invalid_perms = _.difference(desired_perms, permids);
-
-                        let msg = "One or more permissions not found: " + _.join(invalid_perms, ", ");
-                        log.debug(msg);
-                        res.status(400).json({message: msg});
-                    } else {
-                        Promise.join(
-                            role.setUsers(users),
-                            role.setPermissions(permissions),
-                            role.setGroups(groups),
-                            () => {
-                                res.status(201).json({name: role.name, description: role.description, id: role.id});
-                            }
-                        ).catch(function(err) {
-                            let msg = "create_role couldn't perform action";
-                            log.critical(msg, util.inspect(err));
-                            res.status(500).json({message: msg});
-                        });
-                    }
-                }).catch(Sequelize.ValidationError, function(err) {
-                    let msg = "Sequelize had an error";
-                    log.debug(msg, util.inspect(err));
-                    res.status(400).json({message: msg});
-                }).catch(function(err) {
-                    let msg = "create_role couldn't perform action";
-                    log.critical(msg, util.inspect(err));
-                    res.status(500).json({message: msg});
-                });
-          } else {
-              let msg = "Role name was not provided.";
-              log.debug(msg);
-              res.status(400).json({message: msg});
-          }
-        } else {
+    try {
+        const result = await validate_users_and_groups(desired_users, desired_groups);
+        if (result.valid != true) {
             let msg = "result is invalid";
             log.debug(msg, util.inspect(result.problems));
-            res.status(400).json({message: 'result is invalid'});
+            return res.status(400).json({message: 'result is invalid'});
         }
-    }).catch(function(err) {
+        if (!args.data.value.name) {
+            let msg = "Role name was not provided.";
+            log.debug(msg);
+            return res.status(400).json({message: msg});
+        }
+
+        // nothing is created until the permissions are accepted
+        const permissions = await get_permissions(desired_perms);
+        const problem = new_role_problem(permissions, desired_perms);
+        if (problem) {
+            log.debug(problem.message);
+            return res.status(problem.status).json({message: problem.message});
+        }
+
+        try {
+            const [users, groups, role] = await Promise.all([
+                login_helper.ensure_users(result.usernames), // swanchr
+                login_helper.ensure_groups(result.groupnames), // ingenium-dev
+                make_role(args.data.value.name, args.data.value.description, args.data.value.venue_group_id) // ROLE_ANOTHER, This is a test role
+            ]);
+            await Promise.all([role.setUsers(users), role.setPermissions(permissions), role.setGroups(groups)]);
+            res.status(201).json({name: role.name, description: role.description, id: role.id});
+        } catch (err) {
+            if (err instanceof Sequelize.ValidationError) {
+                let msg = "Sequelize had an error";
+                log.debug(msg, util.inspect(err));
+                res.status(400).json({message: msg});
+            } else {
+                let msg = "create_role couldn't perform action";
+                log.critical(msg, util.inspect(err));
+                res.status(500).json({message: msg});
+            }
+        }
+    } catch (err) {
         let msg = `Error when creating a role: ${util.inspect(err)}`;
         log.error(msg);
         res.status(500).json({message: msg})
-    })
+    }
 }
 
 exports.delete_role = function(args, res, next) {
@@ -201,8 +186,14 @@ exports.delete_role = function(args, res, next) {
    **/
     models.Role.findById(args.role_id.value).then(function(role) {
       if (role) {
-        role.destroy().then(function(){
+        admin_guard.check(role, {deleted: true}).then(function(problem) {
+          if (problem) {
+            log.debug(problem);
+            return res.status(409).json({message: problem});
+          }
+          return role.destroy().then(function(){
             res.status(204).json();
+          });
         }).catch(function(err) {
           let msg = "delete_role couldn't perform action, destroy method issue";
           log.critical(msg);
@@ -237,10 +228,16 @@ exports.delete_role_group = function(args, res, next) {
         })
         .then(function(group) {
           if (group) {
-            role.removeGroup(group).then(function(){
-              let msg = `Group was successfully deleted from the role. group: ${group} role: ${role}`; 
-              log.info(msg);
-              res.status(204).json();
+            return admin_guard.check(role, {without_group_id: group.id}).then(function(problem) {
+              if (problem) {
+                log.debug(problem);
+                return res.status(409).json({message: problem});
+              }
+              return role.removeGroup(group).then(function(){
+                let msg = `Group was successfully deleted from the role. group: ${group} role: ${role}`; 
+                log.info(msg);
+                res.status(204).json();
+              });
             })
           } else {
             let msg = `Group was not found. Group Name: ${args.group_name.value}`;
@@ -277,11 +274,17 @@ exports.delete_role_permission = function(args, res, next) {
       models.Permission.findById(args.permission_id.value)
       .then(function(permission) {
         if (permission) {
-          role.removePermission(permission).then(function() {
-            let msg = `Permission was deleted from role. Role: ${role} Permission: ${permission}`; 
-            log.info(msg);
-            res.status(204).json();
-          })
+          return admin_guard.check(role, {without_permission_id: permission.id}).then(function(problem) {
+            if (problem) {
+              log.debug(problem);
+              return res.status(409).json({message: problem});
+            }
+            return role.removePermission(permission).then(function() {
+              let msg = `Permission was deleted from role. Role: ${role} Permission: ${permission}`; 
+              log.info(msg);
+              res.status(204).json();
+            });
+          });
         } else {
           let msg = `Permission could not be found, Permission ID: ${args.permission_id.value}`;
           log.debug(msg);
@@ -320,10 +323,16 @@ exports.delete_role_user = function(args, res, next) {
       })
       .then(function(user) {
         if (user) {
-          role.removeUser(user).then(function() {
-            let msg = `Successfully deleted user from a role. User: ${user} Role: ${role}`; 
-            log.info(msg);
-            res.status(204).json();
+          return admin_guard.check(role, {without_user_id: user.id}).then(function(problem) {
+            if (problem) {
+              log.debug(problem);
+              return res.status(409).json({message: problem});
+            }
+            return role.removeUser(user).then(function() {
+              let msg = `Successfully deleted user from a role. User: ${user} Role: ${role}`; 
+              log.info(msg);
+              res.status(204).json();
+            });
           });
         } else {
           let msg = `User couldn't be found, User username: ${args.username.value}`;
@@ -347,157 +356,148 @@ exports.delete_role_user = function(args, res, next) {
   })
 }
 
-exports.edit_role = function(args, res, next) {
+exports.edit_role = async function(args, res, next) {
     var desired_users = _.isUndefined(args.data.value.users) ? [] : args.data.value.users;
     var desired_groups = _.isUndefined(args.data.value.groups) ? [] : args.data.value.groups;
     var desired_perms = _.isUndefined(args.data.value.permissions) ? [] : args.data.value.permissions;
 
-    validate_users_and_groups(desired_users, desired_groups).
-    then(function(result){
-        if (result.valid == true) {
-            Promise.join(
-                models.Role.findById(args.role_id.value),
-                login_helper.ensure_users(result.usernames),
-                login_helper.ensure_groups(result.groupnames),
-                get_permissions(desired_perms),
-                function(role, users, groups, permissions) {
-                    if (!role) {
-                      let msg = "Role couldn't be found.";
-                      log.debug(msg);
-                      res.status(404).json({ message: msg});
-                    } else {
-                      if (desired_perms.length > 0 && !permissions) {
-                          let msg = "edit_role couldn't perform specified action, no permissions or desired permissions amount is less than 0";
-                          log.critical(msg);
-                          res.status(500).json({message: msg});
-                      } else if (desired_perms.length > 0 && (permissions.length != desired_perms.length)) {
-                          var permids = _.map(permissions, function(perm) { return perm.id});
-                          var invalid_perms = _.difference(desired_perms, permids);
-                          let msg = "One or more permissions not found: " + _.join(invalid_perms, ", ");
-                          log.debug(msg);
-                          res.status(400).json({message: msg});
-                      } else {
-                          Promise.join(
-                              role.updateAttributes({
-                                  name: args.data.value.name,
-                                  description: args.data.value.description,
-                                  venue_group_id: args.data.value.venue_group_id,
-                              }),
-                              role.setUsers(users),
-                              role.setPermissions(permissions),
-                              role.setGroups(groups),
-                              function() {
-                                  var usersP = _.map(users, function(user){
-                                    return { "id": user.id, "username": user.username };
-                                  });
-                                  var groupsP = _.map(groups, function(group){
-                                    return group.name;
-                                  });
-                                  var permissionP = _.map(permissions, function(permission){
-                                    return permission.id;
-                                  });
-                                  var return_role = {
-                                    id: role.id,
-                                    name: role.name,
-                                    description: role.description,
-                                    users: usersP,// users: users,
-                                    groups: groupsP,// groups: groups,
-                                    permissions: permissionP// permissions: permissions
-                                  };
-                                  res.status(200).json(return_role);
-                              }
-                          ).catch(Sequelize.ValidationError, function(err) {
-                            let msg = `Sequelize had a validation error. ${util.inspect(err.errors)}`;
-                            log.debug(msg);
-                            res.status(400).json({message: msg});
-                          }).catch(function(err) {
-                              let msg = "edit_role couldn't perform specified action";
-                              log.critical(msg);
-                              res.status(500).json({message: msg});
-                          })
-                      }
-                    }
-                }
-            ).catch(Sequelize.ValidationError, function(err) {
-                let msg = `Sequelize had a validation error. ${util.inspect(err.errors)}`;
-                log.debug(msg);
-                res.status(400).json({message: msg});
-            }).catch(function(err) {
-                let msg = "edit_role couldn't perform specified action";
-                log.critical(msg);
-                res.status(500).json({message: msg});
-            })
-        } else {
-            let msg = `Error when updating role: ${util.inspect(result.problems)}`;
-            log.error(msg);
-            res.status(400).json({message: msg});
-        }
-    }).catch(function(err) {
+    let result;
+    try {
+        result = await validate_users_and_groups(desired_users, desired_groups);
+    } catch (err) {
         let msg = `Error when updating a role: ${util.inspect(err)}`;
         log.error(msg);
-        res.status(400).json({message: msg})
-    })
+        return res.status(400).json({message: msg});
+    }
+    if (result.valid != true) {
+        let msg = `Error when updating role: ${util.inspect(result.problems)}`;
+        log.error(msg);
+        return res.status(400).json({message: msg});
+    }
+
+    try {
+        const role = await models.Role.findById(args.role_id.value);
+        const permissions = await get_permissions(desired_perms);
+        if (!role) {
+            let msg = "Role couldn't be found.";
+            log.debug(msg);
+            return res.status(404).json({ message: msg});
+        }
+        if (!permissions) {
+            let msg = "edit_role couldn't perform specified action, no permissions or desired permissions amount is less than 0";
+            log.critical(msg);
+            return res.status(500).json({message: msg});
+        }
+        if (permissions.length != desired_perms.length) {
+            var permids = _.map(permissions, function(perm) { return perm.id});
+            var invalid_perms = _.difference(desired_perms, permids);
+            let msg = "One or more permissions not found: " + _.join(invalid_perms, ", ");
+            log.debug(msg);
+            return res.status(400).json({message: msg});
+        }
+
+        const admin_problem = await admin_guard.check(role, {
+            permission_names: permissions.map(perm => perm.name),
+            users_count: result.usernames.length,
+            groups_count: result.groupnames.length
+        });
+        if (admin_problem) {
+            log.debug(admin_problem);
+            return res.status(409).json({message: admin_problem});
+        }
+
+        const [users, groups] = await Promise.all([
+            login_helper.ensure_users(result.usernames),
+            login_helper.ensure_groups(result.groupnames)
+        ]);
+        await Promise.all([
+            role.updateAttributes({
+                name: args.data.value.name,
+                description: args.data.value.description,
+                venue_group_id: args.data.value.venue_group_id,
+            }),
+            role.setUsers(users),
+            role.setPermissions(permissions),
+            role.setGroups(groups)
+        ]);
+        res.status(200).json({
+            id: role.id,
+            name: role.name,
+            description: role.description,
+            users: _.map(users, function(user){ return { "id": user.id, "username": user.username }; }),
+            groups: _.map(groups, function(group){ return group.name; }),
+            permissions: _.map(permissions, function(permission){ return permission.id; })
+        });
+    } catch (err) {
+        if (err instanceof Sequelize.ValidationError) {
+            let msg = `Sequelize had a validation error. ${util.inspect(err.errors)}`;
+            log.debug(msg);
+            res.status(400).json({message: msg});
+        } else {
+            let msg = "edit_role couldn't perform specified action";
+            log.critical(msg, util.inspect(err));
+            res.status(500).json({message: msg});
+        }
+    }
 }
 
-exports.edit_role_groups = function(args, res, next) {
-    models.Role.findById(args.role_id.value).then(function(role) {
-      if (role) {
-        var desired_groups = args.data.value;
-
-        ldap_helper.validate_ldap_groups_exist(desired_groups)
-        .then(function(valid_groups) {
-          if (valid_groups.length == desired_groups.length) {
-            return Promise.map(valid_groups, function(group) {
-              return models.Group.findOrCreate({
-                where: {name: group}
-              })
-            }).then(function(response) {
-                var newGroups = _.map(response, function(responseArr) {
-                    return _.head(responseArr);
-                })
-                role.setGroups(newGroups)
-                .then(function() {
-                    return role.getGroups();
-                }).then(function(associatedGroups) {
-                    return Promise.map(associatedGroups, function(group){
-                        return get_scopes_and_roles(group);
-                    })
-                }).then(function(resGroups){
-                    res.status(200).json(resGroups);
-                })
-                .catch(function(err) {
-                    let msg = "edit_role_groups couldn't perform specified action, role.setGroups issue.";
-                    log.critical(msg);
-                    res.status(500).json({message: msg});
-                });
-            }).catch(function(err) {
-                let msg = "edit_role_groups couldn't perform specified action, Promise.map issue.";
-                log.critical(msg);
-                res.status(500).json({message: msg});
-            });
-          } else {
-            let msg = "One or more groups invalid: " + _.join(invalid_groups, ',');
-            log.debug(msg);
-            res.status(404).json({message: msg});
-          }
-        }).catch(function(err) {
-            let msg = "edit_role_groups couldn't perform specified action, alidate_ldap_groups_exist issue.";
-            log.critical(msg);
-            res.status(404).json({message: msg});
-        })
-      } else {
-        let msg = `Role not found. Role Id: ${args.role_id.value}`;
-        log.debug(msg);
-        res.status(404).json({message: msg});
-      }
-    }).catch(function(err) {
+exports.edit_role_groups = async function(args, res, next) {
+    let role;
+    try {
+        role = await models.Role.findById(args.role_id.value);
+    } catch (err) {
         let msg = `edit_role_groups couldn't perform specified action, Role.findById issue. ${util.inspect(err)}`;
         log.critical(msg);
-        res.status(404).json({message: msg});
-    })
+        return res.status(404).json({message: msg});
+    }
+    if (!role) {
+        let msg = `Role not found. Role Id: ${args.role_id.value}`;
+        log.debug(msg);
+        return res.status(404).json({message: msg});
+    }
+
+    var desired_groups = args.data.value;
+    let valid_groups;
+    try {
+        valid_groups = await ldap_helper.validate_ldap_groups_exist(desired_groups);
+    } catch (err) {
+        let msg = "edit_role_groups couldn't perform specified action, alidate_ldap_groups_exist issue.";
+        log.critical(msg);
+        return res.status(404).json({message: msg});
+    }
+    if (valid_groups.length != desired_groups.length) {
+        let msg = "One or more groups invalid: " + _.join(_.difference(desired_groups, valid_groups), ',');
+        log.debug(msg);
+        return res.status(404).json({message: msg});
+    }
+
+    try {
+        const problem = await admin_guard.check(role, {groups_count: valid_groups.length});
+        if (problem) {
+            log.debug(problem);
+            return res.status(409).json({message: problem});
+        }
+        const response = await Promise.map(valid_groups, function(group) {
+            return models.Group.findOrCreate({
+                where: {name: group}
+            })
+        });
+        await role.setGroups(_.map(response, function(responseArr) {
+            return _.head(responseArr);
+        }));
+        const associatedGroups = await role.getGroups();
+        const resGroups = await Promise.map(associatedGroups, function(group){
+            return get_scopes_and_roles(group);
+        });
+        res.status(200).json(resGroups);
+    } catch (err) {
+        let msg = "edit_role_groups couldn't perform specified action, role.setGroups issue.";
+        log.critical(msg);
+        res.status(500).json({message: msg});
+    }
 }
 
-exports.edit_role_users = function(args, res, next) {
+exports.edit_role_users = async function(args, res, next) {
     /**
      * edit the list of users for this role
      *
@@ -505,67 +505,65 @@ exports.edit_role_users = function(args, res, next) {
      * user_ids List the list of desired user names for this role
      * returns List
      **/
-    models.Role.findById(args.role_id.value).then(function(role) {
-      if (role) {
-        var desired_users = args.data.value;
-
-        ldap_helper.validate_users_exist(desired_users)
-        .then(function(valid_users) {
-            if (valid_users.length == desired_users.length) {
-                return Promise.map(valid_users, function (user) {
-                    return models.User.findOrCreate({
-                        where: {username: user}
-                    })
-                }).then(function (response) {
-                    var newUsers = _.map(response, function (responseArr) {
-                        return _.head(responseArr);
-                    });
-                    role.setUsers(newUsers)
-                        .then(function () {
-                            return role.getUsers();
-                        }).then(function (associatedUsers) {
-                            return Promise.map(associatedUsers, function(user){
-                                return UserService.get_user_full(user);
-                            });
-                        }).then(function(users){
-                            res.status(200).json(users);
-                        }).catch(function (err) {
-                            let msg = "edit_role_users couldn't perform action, role.setUsers issue.";
-                            log.critical(msg);
-                            res.status(500).json({message: msg});
-                    });
-                }).catch(function (err) {
-                    let msg = "edit_role_users couldn't perform action, romise.map issue.";
-                    log.critical(msg);
-                    res.status(500).json({message: msg});
-                });
-            } else {
-                var invalid_users = _.difference(desired_users, valid_users);
-                let msg = "One or more users not found: " + _.join(invalid_users, ',');
-                log.debug(msg);
-                res.status(404).json({
-                    message: msg
-                });
-            }
-        }).catch(function(err) {
-            let msg = "edit_role_users couldn't perform action, validate_users_exist issue.";
-            log.critical(msg);
-            res.status(500).json({message: msg});
-        })
-      } else {
-        let msg = `Role couldn't be found. Role Id: ${args.role_id.value}`;
-        log.debug(msg);
-        res.status(404).json({message: msg});
-      }
-    }).catch(function(err) {
+    let role;
+    try {
+        role = await models.Role.findById(args.role_id.value);
+    } catch (err) {
         let msg = "edit_role_users couldn't perform action, Role.findById issue.";
         log.critical(msg);
+        return res.status(500).json({message: msg});
+    }
+    if (!role) {
+        let msg = `Role couldn't be found. Role Id: ${args.role_id.value}`;
+        log.debug(msg);
+        return res.status(404).json({message: msg});
+    }
+
+    var desired_users = args.data.value;
+    let valid_users;
+    try {
+        valid_users = await ldap_helper.validate_users_exist(desired_users);
+    } catch (err) {
+        let msg = "edit_role_users couldn't perform action, validate_users_exist issue.";
+        log.critical(msg);
+        return res.status(500).json({message: msg});
+    }
+    if (valid_users.length != desired_users.length) {
+        var invalid_users = _.difference(desired_users, valid_users);
+        let msg = "One or more users not found: " + _.join(invalid_users, ',');
+        log.debug(msg);
+        return res.status(404).json({
+            message: msg
+        });
+    }
+
+    try {
+        const problem = await admin_guard.check(role, {users_count: valid_users.length});
+        if (problem) {
+            log.debug(problem);
+            return res.status(409).json({message: problem});
+        }
+        const response = await Promise.map(valid_users, function (user) {
+            return models.User.findOrCreate({
+                where: {username: user}
+            })
+        });
+        await role.setUsers(_.map(response, function (responseArr) {
+            return _.head(responseArr);
+        }));
+        const associatedUsers = await role.getUsers();
+        const users = await Promise.map(associatedUsers, function(user){
+            return UserService.get_user_full(user);
+        });
+        res.status(200).json(users);
+    } catch (err) {
+        let msg = "edit_role_users couldn't perform action, role.setUsers issue.";
+        log.critical(msg);
         res.status(500).json({message: msg});
-    })
-  }
+    }
+}
 
-
-  exports.edit_role_permissions = function(args, res, next) {
+exports.edit_role_permissions = async function(args, res, next) {
     /**
    * Edit permissions for an existing role
    *
@@ -573,43 +571,42 @@ exports.edit_role_users = function(args, res, next) {
    * permission_ids List The ids of desired permissions for this role
    * returns List
    **/
-  Promise.join(
-    models.Role.findById(args.role_id.value),
-    models.Permission.findAll({
-      where: {
-        id: args.data.value,
-      }
-    }), function(role, permissions) {
-      if (!role || (permissions.length != args.data.value.length)) {
+    try {
+        const [role, permissions] = await Promise.all([
+            models.Role.findById(args.role_id.value),
+            models.Permission.findAll({
+                where: {
+                    id: args.data.value,
+                }
+            })
+        ]);
         if (!role) {
-          let msg = `Role not found. Role Id: ${args.role_id.value}`;
-          log.debug(msg);
-          res.status(404).json({message: msg});
-        } else {
-          let msg = `One or more permissions not found, Permission Ids: ${args.data.value}`;
-          log.debug(msg);
-          res.status(404).json({message: msg});
+            let msg = `Role not found. Role Id: ${args.role_id.value}`;
+            log.debug(msg);
+            return res.status(404).json({message: msg});
         }
-      } else {
-        role.setPermissions(permissions).then(function(){
-          role.getPermissions().then(function(associatedPerms) {
-            var resPermissions = associatedPerms.map(function(perm) {
-              return _.pick(perm, ['id', 'name']);
-            });
-            res.status(200).json(resPermissions);
+        if (permissions.length != args.data.value.length) {
+            let msg = `One or more permissions not found, Permission Ids: ${args.data.value}`;
+            log.debug(msg);
+            return res.status(404).json({message: msg});
+        }
 
-          }).catch(function(err) {
-            let msg = "edit_role_permissions couldn't perform specified action, role.getPermissions issue.";
-            log.critical(msg);
-            res.status(500).json({message: msg});
-          })
-        });
-      }
-    }).catch(function(err) {
-      let msg = "edit_role_permissions couldn't perform specified action, Permission.findAll issue.";
-      log.critical(msg);
-      res.status(500).json({message: msg});
-  })
+        const admin_problem = await admin_guard.check(role, {permission_names: permissions.map(perm => perm.name)});
+        if (admin_problem) {
+            log.debug(admin_problem);
+            return res.status(409).json({message: admin_problem});
+        }
+
+        await role.setPermissions(permissions);
+        const associatedPerms = await role.getPermissions();
+        res.status(200).json(associatedPerms.map(function(perm) {
+            return _.pick(perm, ['id', 'name']);
+        }));
+    } catch (err) {
+        let msg = "edit_role_permissions couldn't perform specified action, Permission.findAll issue.";
+        log.critical(msg);
+        res.status(500).json({message: msg});
+    }
 }
 
 exports.get_all_roles = function(args, res, next) {
@@ -806,7 +803,7 @@ function validate_users_and_groups(orig_usernames, orig_groupnames) {
         _.each(orig_usernames, function(username) {
             if (username.length) {
               let username_trimmed = _.trim(_.toLower(username));
-              if (username_trimmed === env_config.test_user) {
+              if (env_config.allow_test_user && username_trimmed === env_config.test_user) {
                 test_user_included = true;
               } else {
                 usernames.push(username_trimmed);
@@ -858,6 +855,18 @@ function validate_users_and_groups(orig_usernames, orig_groupnames) {
             }
         })
     })
+}
+
+// problem (status and message) with the permissions of a new role, or null
+function new_role_problem(permissions, desired_perms) {
+    if (!permissions) {
+        return {status: 500, message: "create_role: Couldn't set permissions"};
+    }
+    if (permissions.length != desired_perms.length) {
+        var invalid_perms = _.difference(desired_perms, _.map(permissions, function(perm) { return perm.id}));
+        return {status: 400, message: "One or more permissions not found: " + _.join(invalid_perms, ", ")};
+    }
+    return null;
 }
 
 function make_role(name, description, venue_group_id) {
