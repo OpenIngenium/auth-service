@@ -7,11 +7,7 @@ const env_config = require('./env_config.js');
 var serverPort = env_config.PORT;
 var SwaggerUi = require('swagger-tools/middleware/swagger-ui');
 var interceptor = require('express-interceptor');
-var basicAuth = require('basic-auth');
-var authentication = require('./api/helpers/authenticate.js');
-var jwtHelper = require('./api/helpers/jwt_helper.js');
-var jwt = require('jsonwebtoken');
-var _ = require('lodash');
+const securityHandlers = require('./api/helpers/security_handlers.js');
 var redis = require('redis');
 const path = require('path');
 const node_funcs = require('./node_funcs.js');
@@ -95,87 +91,8 @@ var config = {
   appRoot: __dirname // required config
 };
 config.swaggerSecurityHandlers = {
-    ingenium_auth: function securityHandler1(req, authOrSecDef, scopesOrApiKey, callback) {
-        var token = jwtHelper.get_jwt_from_header(req);
-        if (token == null) {
-            // callback({message: "Please include 'Bearer [token]' in authorization header.", code: 401 });
-            callback(new Error("Please include 'Bearer [token]' in authorization header."));
-        } else {
-            try {
-                var decoded = jwt.verify(token, PUBLIC_PEM, { algorithms: ['RS256'] });
-                const scope_names = decoded.scopes.map(scope => scope.scope);
-                // log.debug(`scopesOrApiKey: ${JSON.stringify(scopesOrApiKey)}`);
-                // log.debug(`scope_names: ${JSON.stringify(scope_names)}`);
-                // check if it's in the redis cache (neeed to make this a promise thing
-                jwtHelper.is_token_blacklisted(decoded.jti).then(function (blacklisted) {
-                    if (blacklisted == true) {
-                        callback(new Error("Unauthorized."));
-                    } else if (_.intersection(scope_names, scopesOrApiKey).length > 0) {
-                        callback();
-                    } else {
-                        // callback({message: "Unauthorized.", code: 401 });
-                        callback(new Error("Unauthorized."));
-                    }
-                })
-
-            } catch (err) {
-                callback({message: err.message, code: 401 });
-            }
-        }
-    },
-    basicAuth: function basicAuthentication(req, authOrSecDef, scopesOrApiKey, callback) {
-      const user = basicAuth(req);
-      user.name = user.name.trim().toLowerCase();
-      const test_user = env_config.test_user.trim().toLowerCase();
-      const test_pass = env_config.test_pass.trim();
-
-      if (!user){
-        // callback({message:"Unauthenticated: wrong username or password", code: 500 });
-        callback(new Error("Unauthenticated: wrong username or password"));
-      } else {
-        // test user and password cant be blank
-        if (test_user && test_pass && (test_user === user.name) && (test_pass === user.pass)) {
-          req.params.user = user.name;
-          log.debug(`Sucessfully authenticated testing user: ${user.name}`);
-          callback();
-        } else {
-          let authMethod = 'password';
-          if (req.headers['X-AUTH-METHOD']) {
-            authMethod = req.headers['X-AUTH-METHOD'].toLowerCase();
-          } else if (req.headers['x-auth-method']) {
-            authMethod = req.headers['x-auth-method'].toLowerCase();
-          }
-
-          if (authMethod !== env_config.AUTH_METHOD.toLowerCase()) {
-            callback(new Error(`Unauthenticated: auth service is configured for ${env_config.AUTH_METHOD}. ${authMethod} is not supported.`));
-            return;
-          }
-
-          if (authMethod === 'rsa' ) {
-            authentication.rsa_authenticate(user.name, user.pass).then(function(result) {
-              if (result == false) {
-                  callback(new Error("Unauthenticated: wrong username or RSA passcode"));
-              } else {
-                  req.params.user = user.name;
-                  log.debug(`Sucessfully authenticated using RSA passcode: ${user.name}`);
-                  callback();
-              }
-            });
-          } else {
-            // result of LDAP auth gets passed here ------------------------V
-            authentication.ldap_authenticate(user.name, user.pass).then(function(result) {
-              if (result == false) {
-                  callback(new Error("Unauthenticated: wrong username or password"));
-              } else {
-                  req.params.user = user.name;
-                  log.debug(`Sucessfully authenticated using LDAP: ${user.name}`);
-                  callback();
-              }
-            });
-          }
-        }
-      }
-    }
+    ingenium_auth: securityHandlers.ingenium_auth,
+    basicAuth: securityHandlers.basicAuth
 };
 
 
