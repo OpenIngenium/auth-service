@@ -149,4 +149,33 @@ describe('AuthenticationService', function () {
       expect(res.json).toHaveBeenCalledWith({ message: 'Long expire, Unauthorized' });
     });
   });
+
+  describe('when the permissions cannot be read at login (LDAP or DB down)', function () {
+    it('login answers 503 instead of hanging', async function () {
+      const ctx = loadService();
+      ctx.login_helper.getPermission.mockRejectedValue(new Error('ldap down'));
+      const res = mockResponse();
+
+      await ctx.service.login({ user: 'jdoe' }, res, jest.fn());
+
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(res.json).toHaveBeenCalledWith({ message: expect.stringMatching(/temporarily unavailable/) });
+      expect(ctx.jwtHelper.create_access_token).not.toHaveBeenCalled();
+      expect(ctx.log.error).toHaveBeenCalled();
+    });
+
+    it('login still answers 200 when creating the user row fails afterwards', async function () {
+      const ctx = loadService();
+      ctx.login_helper.getPermission.mockResolvedValue({ scopes: [{ scope: 'basic' }] });
+      ctx.login_helper.ensure_user.mockRejectedValue(new Error('ldap down'));
+      ctx.jwtHelper.create_access_token.mockResolvedValue({ token: 'tok', access_token_timeout: '3410s' });
+      const res = mockResponse();
+
+      await ctx.service.login({ user: 'jdoe' }, res, jest.fn());
+      await new Promise(function (resolve) { setImmediate(resolve); });
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(ctx.log.warning).toHaveBeenCalled();
+    });
+  });
 });
