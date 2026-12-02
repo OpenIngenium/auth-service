@@ -15,7 +15,8 @@ describe('env_config', function () {
     'NODE_ENV', 'MYSQL_USERNAME', 'MYSQL_ROOT_PASSWORD', 'MYSQL_DATABASE',
     'MYSQL_HOST', 'PUBLIC_PEM', 'PRIVATE_PEM', 'USERNAME', 'PASSWORD',
     'LONG_EXPIRE', 'AUTH_METHOD', 'LDAP_URL', 'LDAP_BASE_DN',
-    'LDAP_GROUP_OBJECTCLASS', 'RSA_URL', 'RSA_CLIENT_ID', 'RSA_CLIENT_KEY'
+    'LDAP_GROUP_OBJECTCLASS', 'RSA_URL', 'RSA_CLIENT_ID', 'RSA_CLIENT_KEY',
+    'ALLOW_TEST_USER', 'LDAP_TIMEOUT_MS'
   ];
 
   function clearEnv() {
@@ -49,6 +50,8 @@ describe('env_config', function () {
     expect(cfg.RSA_CLIENT_KEY).toBe('');
     expect(cfg.PUBLIC_PEM).toBe('');
     expect(cfg.PRIVATE_PEM).toBe('');
+    expect(cfg.allow_test_user).toBe(true);
+    expect(cfg.ldap_timeout_ms).toBe(30000);
   });
 
   it('exposes fixed constants regardless of environment', function () {
@@ -102,5 +105,31 @@ describe('env_config', function () {
     expect(cfg.RSA_URL).toBe('https://rsa.example.com');
     expect(cfg.RSA_CLIENT_ID).toBe('client99');
     expect(cfg.RSA_CLIENT_KEY).toBe('key99');
+  });
+
+  it('allows the test user unless ALLOW_TEST_USER is false', function () {
+    ['true', 'TRUE', ' True ', '', '1', 'yes'].forEach(function (value) {
+      jest.resetModules();
+      clearEnv();
+      process.env.ALLOW_TEST_USER = value;
+      expect(require('../../env_config.js').allow_test_user).toBe(true);
+    });
+    ['false', 'FALSE', ' False '].forEach(function (value) {
+      jest.resetModules();
+      clearEnv();
+      process.env.ALLOW_TEST_USER = value;
+      expect(require('../../env_config.js').allow_test_user).toBe(false);
+    });
+  });
+
+  it('reads the LDAP timeout from LDAP_TIMEOUT_MS and ignores a bad value', function () {
+    jest.resetModules();
+    clearEnv();
+    process.env.LDAP_TIMEOUT_MS = '2500';
+    expect(require('../../env_config.js').ldap_timeout_ms).toBe(2500);
+
+    jest.resetModules();
+    process.env.LDAP_TIMEOUT_MS = 'abc';
+    expect(require('../../env_config.js').ldap_timeout_ms).toBe(30000);
   });
 });
