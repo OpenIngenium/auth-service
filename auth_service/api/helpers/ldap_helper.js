@@ -7,6 +7,8 @@ var Promise = require('bluebird');
 var models = require('../../server/models/index.js');
 const node_funcs = require('../../node_funcs.js');
 const env_config = require('../../env_config.js');
+const ldap_escape = require('./ldap_escape.js');
+const ldap_timeout = require('./ldap_timeout.js');
 
 const log = node_funcs.log;
 const ldap_url = env_config.ldap_url;
@@ -27,11 +29,11 @@ function create_client() {
 }
 exports.validate_ldap_groups_exist = function (groupnames) {
     var client = create_client();
-    return new Promise(function(resolve, reject) {
+    return ldap_timeout.bounded(new Promise(function(resolve, reject) {
         if (groupnames.length == 0) {
             resolve([]);
         } else {
-            var groups = groupnames.join(')(cn=');
+            var groups = groupnames.map(ldap_escape.escape_filter).join(')(cn=');
             var opts = {
                 filter: '(&(objectclass=' + group_objectclass + ')(|(cn=' + groups + ')))',
                 scope: 'sub'
@@ -57,14 +59,14 @@ exports.validate_ldap_groups_exist = function (groupnames) {
                 client.destroy();
             })
         }
-    })
+    }), client);
 }
 
 exports.validate_ldap_group_exists = function (groupname) {
     var client = create_client();
-    return new Promise(function(resolve, reject) {
+    return ldap_timeout.bounded(new Promise(function(resolve, reject) {
         var opts = {
-            filter: '(&(objectclass=' + group_objectclass + ')(cn=' + groupname + '))',
+            filter: '(&(objectclass=' + group_objectclass + ')(cn=' + ldap_escape.escape_filter(groupname) + '))',
             scope: 'sub'
         }
         client.searchAsync(dc, opts).then(function(resobj) {
@@ -90,16 +92,16 @@ exports.validate_ldap_group_exists = function (groupname) {
             reject();
             client.destroy();
         })
-    })
+    }), client);
 }
 
 exports.validate_users_exist = function (users) {
     var client = create_client();
-    return new Promise(function(resolve, reject) {
+    return ldap_timeout.bounded(new Promise(function(resolve, reject) {
         if (users.length == 0) {
             resolve([]);
         } else {
-            var usernames = users.join(')(uid=');
+            var usernames = users.map(ldap_escape.escape_filter).join(')(uid=');
             var opts = {
                 filter: '(&(objectclass=person)(|(uid=' + usernames + ')))',
                 scope: 'sub'
@@ -125,14 +127,14 @@ exports.validate_users_exist = function (users) {
                 client.destroy();
             })
         }
-    })
+    }), client);
 }
 
 exports.validate_user_exists = function (username) {
     var client = create_client();
-    return new Promise(function(resolve, reject) {
+    return ldap_timeout.bounded(new Promise(function(resolve, reject) {
         var opts = {
-            filter: '(&(objectclass=person)(uid=' + username + '))',
+            filter: '(&(objectclass=person)(uid=' + ldap_escape.escape_filter(username) + '))',
             scope: 'sub'
         }
         client.searchAsync(dc, opts).then(function(resobj) {
@@ -160,13 +162,13 @@ exports.validate_user_exists = function (username) {
             reject();
             client.destroy();
         })
-    })
+    }), client);
 }
 
     // queries LDAP with existing groups in system, and returns ones belonging to user
 exports.getGroupsForUser = function (username) {
     var client = create_client();
-    return new Promise(function(resolve, reject) {
+    return ldap_timeout.bounded(new Promise(function(resolve, reject) {
         //get all existing groups
         models.Group.findAll({ 
             attributes: ['name']
@@ -176,10 +178,10 @@ exports.getGroupsForUser = function (username) {
                 var groupnames = _.map(groups, function(group) {
                     return group.name;
                 });
-                var groupstring = groupnames.join(')(cn=');
-                var userdn = "uid=" + username + "," + dc;
+                var groupstring = groupnames.map(ldap_escape.escape_filter).join(')(cn=');
+                var userdn = "uid=" + ldap_escape.escape_dn(username) + "," + dc;
                 var opts = {
-                    filter: '(&(objectclass=' + group_objectclass + ')(uniqueMember=' + userdn + ')(|(cn=' + groupstring + ')))',
+                    filter: '(&(objectclass=' + group_objectclass + ')(uniqueMember=' + ldap_escape.escape_filter(userdn) + ')(|(cn=' + groupstring + ')))',
                     scope: 'sub'
                 }
 
@@ -219,14 +221,14 @@ exports.getGroupsForUser = function (username) {
             reject();
             client.destroy();
         })
-    })
+    }), client);
 }
 
 exports.get_user_info = function (username) {
     var client = create_client();
-    return new Promise(function(resolve, reject) {
+    return ldap_timeout.bounded(new Promise(function(resolve, reject) {
         var opts = {
-            filter: '(&(objectclass=person)(uid=' + username + '))',
+            filter: '(&(objectclass=person)(uid=' + ldap_escape.escape_filter(username) + '))',
             scope: 'sub'
         }
         client.searchAsync(dc, opts).then(function(resobj) {
@@ -248,14 +250,14 @@ exports.get_user_info = function (username) {
             reject();
             client.destroy();
         })
-    })
+    }), client);
 }
 
 exports.search_users = function (user_string) {
     var client = create_client();
-    return new Promise(function(resolve, reject) {
+    return ldap_timeout.bounded(new Promise(function(resolve, reject) {
         var opts = {
-            filter: '(&(objectclass=person)(uid=' + user_string + '*))',
+            filter: '(&(objectclass=person)(uid=' + ldap_escape.escape_filter(user_string) + '*))',
             scope: 'sub'
         }
         client.searchAsync(dc, opts).then(function(resobj) {
@@ -277,15 +279,15 @@ exports.search_users = function (user_string) {
             reject();
             client.destroy();
         })
-    })
+    }), client);
 }
 
 exports.search_groups = function (group_string) {
     var client = create_client();
-    return new Promise(function(resolve, reject) {
+    return ldap_timeout.bounded(new Promise(function(resolve, reject) {
 
         var opts = {
-            filter: '(&(objectclass=' + group_objectclass + ')(cn=' + group_string + '*))',
+            filter: '(&(objectclass=' + group_objectclass + ')(cn=' + ldap_escape.escape_filter(group_string) + '*))',
             scope: 'sub'
         }
         client.searchAsync(dc, opts).then(function(resobj) {
@@ -308,7 +310,7 @@ exports.search_groups = function (group_string) {
             reject();
             client.destroy();
         })
-    })
+    }), client);
 }
 
 
