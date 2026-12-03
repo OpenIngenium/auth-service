@@ -16,7 +16,7 @@
  */
 
 const BB = require('bluebird');
-const { mockResponse, flush } = require('./mocks/testHelpers.js');
+const { mockResponse, flush, withEnv } = require('./mocks/testHelpers.js');
 const { mockModels, mockInstance } = require('./mocks/mockDatabase.js');
 
 // Resolve sequelize lazily from the CURRENT module registry (jest.resetModules
@@ -41,7 +41,10 @@ function loadService() {
   };
   const UserService = { get_user_full: jest.fn().mockImplementation(function (u) { return Promise.resolve(u); }) };
   const log = { info: jest.fn(), debug: jest.fn(), error: jest.fn(), critical: jest.fn() };
+  // the last-admin guard has its own unit tests
+  const admin_guard = { check: jest.fn().mockResolvedValue(null) };
 
+  jest.doMock('../../api/helpers/admin_guard.js', function () { return admin_guard; });
   jest.doMock('../../server/models/index.js', function () { return models; });
   jest.doMock('../../api/helpers/login_helper.js', function () { return login_helper; });
   jest.doMock('../../api/helpers/ldap_helper.js', function () { return ldap_helper; });
@@ -53,7 +56,8 @@ function loadService() {
   const service = require('../../api/controllers/RoleService.js');
   return {
     service: service, models: models, login_helper: login_helper,
-    ldap_helper: ldap_helper, UserService: UserService, log: log
+    ldap_helper: ldap_helper, UserService: UserService, log: log,
+    admin_guard: admin_guard
   };
 }
 
@@ -404,9 +408,8 @@ describe('RoleService', function () {
       expect(res.status).toHaveBeenCalledWith(201);
     });
 
-    it('re-includes the configured test user account when present', async function () {
-      const savedUser = process.env.USERNAME;
-      process.env.USERNAME = 'testacct';
+    it('re-includes the configured test user account when the test user is allowed (the default)', async function () {
+      const restore = withEnv({ USERNAME: 'testacct', ALLOW_TEST_USER: undefined });
       try {
         const ctx = loadService();
         ctx.models.Role.create.mockResolvedValue(roleInstance());
@@ -417,8 +420,27 @@ describe('RoleService', function () {
         await flush(6);
 
         expect(res.status).toHaveBeenCalledWith(201);
+        expect(ctx.login_helper.ensure_users).toHaveBeenCalledWith(['testacct']);
+        expect(ctx.ldap_helper.validate_users_exist).toHaveBeenCalledWith([]);
       } finally {
-        if (savedUser === undefined) { delete process.env.USERNAME; } else { process.env.USERNAME = savedUser; }
+        restore();
+      }
+    });
+
+    it('validates the test user name in LDAP like any other user when the test user is not allowed', async function () {
+      const restore = withEnv({ USERNAME: 'testacct', ALLOW_TEST_USER: 'false' });
+      try {
+        const ctx = loadService();
+        ctx.models.Permission.findAll.mockResolvedValue([]);
+        const res = mockResponse();
+
+        ctx.service.create_role(args({ name: 'R', users: ['testacct'] }), res, jest.fn());
+        await flush(6);
+
+        expect(ctx.ldap_helper.validate_users_exist).toHaveBeenCalledWith(['testacct']);
+        expect(res.status).toHaveBeenCalledWith(400);
+      } finally {
+        restore();
       }
     });
   });
@@ -1380,6 +1402,225 @@ describe('RoleService', function () {
         .mockResolvedValue([]);
 
       await expect(ctx.service.get_scopes_and_roles(group)).rejects.toBeUndefined();
+    });
+  });
+
+  describe('permissions and the last administrator when roles are created and edited', function () {
+    const BASIC = { id: 8, name: 'basic', for_venue_group: false };
+    const ADMIN = { id: 1, name: 'admin', for_venue_group: false };
+    const WSTS = { id: 2, name: 'execute:wsts', for_venue_group: true };
+
+    describe('create_role', function () {
+      function args(data) { return { data: { value: data } }; }
+
+      it('creates a role with a venue group and execute permissions', async function () {
+        const ctx = loadService();
+        const role = roleInstance();
+        ctx.models.Role.create.mockResolvedValue(role);
+        ctx.models.Permission.findAll.mockResolvedValue([WSTS]);
+        const res = mockResponse();
+
+        ctx.service.create_role(args({ name: 'R', venue_group_id: 'vg1', permissions: [2] }), res, jest.fn());
+        await flush(8);
+
+        expect(ctx.models.Role.create).toHaveBeenCalledWith({ name: 'R', description: undefined, venue_group_id: 'vg1' });
+        expect(role.setPermissions).toHaveBeenCalledWith([WSTS]);
+        expect(res.status).toHaveBeenCalledWith(201);
+      });
+
+      it('creates a role without a venue group', async function () {
+        const ctx = loadService();
+        ctx.models.Role.create.mockResolvedValue(roleInstance());
+        ctx.models.Permission.findAll.mockResolvedValue([BASIC, ADMIN]);
+        const res = mockResponse();
+
+        ctx.service.create_role(args({ name: 'R', venue_group_id: '', permissions: [8, 1] }), res, jest.fn());
+        await flush(8);
+
+        expect(res.status).toHaveBeenCalledWith(201);
+      });
+
+      it('creates nothing when a permission id is unknown', async function () {
+        const ctx = loadService();
+        ctx.models.Permission.findAll.mockResolvedValue([BASIC]);
+        const res = mockResponse();
+
+        ctx.service.create_role(args({ name: 'R', permissions: [8, 99] }), res, jest.fn());
+        await flush(8);
+
+        expect(res.status).toHaveBeenCalledWith(400);
+        expect(res.json.mock.calls[0][0].message).toBe('One or more permissions not found: 99');
+        expect(ctx.models.Role.create).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('edit_role', function () {
+      function args(data) { return { role_id: { value: 1 }, data: { value: data } }; }
+
+      function editable(overrides, held) {
+        const ctx = loadService();
+        const role = roleInstance(overrides);
+        role.venue_group_id = overrides && overrides.venue_group_id;
+        role.getPermissions.mockResolvedValue(held || []);
+        ctx.models.Role.findById.mockResolvedValue(role);
+        return { ctx: ctx, role: role };
+      }
+
+      it('writes the name, description and venue group the UI sends', async function () {
+        const e = editable({}, []);
+        e.ctx.models.Permission.findAll.mockResolvedValue([BASIC]);
+        const res = mockResponse();
+
+        e.ctx.service.edit_role(args({ name: 'R', description: 'd', venue_group_id: '', permissions: [8] }), res, jest.fn());
+        await flush(8);
+
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(e.role.updateAttributes).toHaveBeenCalledWith({ name: 'R', description: 'd', venue_group_id: '' });
+      });
+
+      it('answers 409 when the change would remove the last administrator, with the state after the change', async function () {
+        const e = editable({}, [ADMIN]);
+        e.ctx.models.Permission.findAll.mockResolvedValue([BASIC]);
+        e.ctx.ldap_helper.validate_users_exist.mockResolvedValue(['jdoe']);
+        e.ctx.ldap_helper.validate_ldap_groups_exist.mockResolvedValue(['team']);
+        e.ctx.admin_guard.check.mockResolvedValue('last administrator');
+        const res = mockResponse();
+
+        e.ctx.service.edit_role(args({ name: 'R', permissions: [8], users: ['jdoe'], groups: ['team'] }), res, jest.fn());
+        await flush(8);
+
+        expect(e.ctx.admin_guard.check).toHaveBeenCalledWith(e.role, { permission_names: ['basic'], users_count: 1, groups_count: 1 });
+        expect(res.status).toHaveBeenCalledWith(409);
+        expect(res.json).toHaveBeenCalledWith({ message: 'last administrator' });
+        expect(e.role.setPermissions).not.toHaveBeenCalled();
+        expect(e.ctx.login_helper.ensure_users).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('edit_role_permissions', function () {
+      function args(ids) { return { role_id: { value: 1 }, data: { value: ids } }; }
+
+      function editable(venue_group_id, held) {
+        const ctx = loadService();
+        const role = roleInstance();
+        role.venue_group_id = venue_group_id;
+        role.getPermissions.mockResolvedValue(held || []);
+        ctx.models.Role.findById.mockResolvedValue(role);
+        return { ctx: ctx, role: role };
+      }
+
+      it('answers 409 when the change would remove the last administrator', async function () {
+        const e = editable('', [ADMIN]);
+        e.ctx.models.Permission.findAll.mockResolvedValue([BASIC]);
+        e.ctx.admin_guard.check.mockResolvedValue('last administrator');
+        const res = mockResponse();
+
+        e.ctx.service.edit_role_permissions(args([8]), res, jest.fn());
+        await flush(8);
+
+        expect(e.ctx.admin_guard.check).toHaveBeenCalledWith(e.role, { permission_names: ['basic'] });
+        expect(res.status).toHaveBeenCalledWith(409);
+        expect(e.role.setPermissions).not.toHaveBeenCalled();
+      });
+
+      it('answers 500 when the permissions cannot be saved', async function () {
+        const e = editable('', []);
+        e.ctx.models.Permission.findAll.mockResolvedValue([BASIC]);
+        e.role.setPermissions.mockRejectedValue(new Error('db'));
+        const res = mockResponse();
+
+        e.ctx.service.edit_role_permissions(args([8]), res, jest.fn());
+        await flush(8);
+
+        expect(res.status).toHaveBeenCalledWith(500);
+      });
+    });
+  });
+
+  describe('last administrator guard', function () {
+    function guarded(setup) {
+      const ctx = loadService();
+      const role = roleInstance();
+      ctx.models.Role.findById.mockResolvedValue(role);
+      ctx.admin_guard.check.mockResolvedValue('last administrator');
+      if (setup) { setup(ctx, role); }
+      return { ctx: ctx, role: role, res: mockResponse() };
+    }
+
+    it('delete_role answers 409 and keeps the role', async function () {
+      const g = guarded();
+
+      g.ctx.service.delete_role({ role_id: { value: 1 } }, g.res, jest.fn());
+      await flush(5);
+
+      expect(g.ctx.admin_guard.check).toHaveBeenCalledWith(g.role, { deleted: true });
+      expect(g.res.status).toHaveBeenCalledWith(409);
+      expect(g.role.destroy).not.toHaveBeenCalled();
+    });
+
+    it('delete_role_group answers 409 and keeps the group', async function () {
+      const g = guarded(function (ctx) { ctx.models.Group.findOne.mockResolvedValue(mockInstance({ id: 20 })); });
+
+      g.ctx.service.delete_role_group({ role_id: { value: 1 }, group_id: { value: 20 } }, g.res, jest.fn());
+      await flush(5);
+
+      expect(g.ctx.admin_guard.check).toHaveBeenCalledWith(g.role, { without_group_id: 20 });
+      expect(g.res.status).toHaveBeenCalledWith(409);
+      expect(g.role.removeGroup).not.toHaveBeenCalled();
+    });
+
+    it('delete_role_permission answers 409 and keeps the permission', async function () {
+      const g = guarded(function (ctx) { ctx.models.Permission.findById.mockResolvedValue({ id: 1 }); });
+
+      g.ctx.service.delete_role_permission({ role_id: { value: 1 }, permission_id: { value: 1 } }, g.res, jest.fn());
+      await flush(5);
+
+      expect(g.ctx.admin_guard.check).toHaveBeenCalledWith(g.role, { without_permission_id: 1 });
+      expect(g.res.status).toHaveBeenCalledWith(409);
+      expect(g.role.removePermission).not.toHaveBeenCalled();
+    });
+
+    it('delete_role_user answers 409 and keeps the user', async function () {
+      const g = guarded(function (ctx) { ctx.models.User.findOne.mockResolvedValue({ id: 10 }); });
+
+      g.ctx.service.delete_role_user({ role_id: { value: 1 }, user_id: { value: 10 } }, g.res, jest.fn());
+      await flush(5);
+
+      expect(g.ctx.admin_guard.check).toHaveBeenCalledWith(g.role, { without_user_id: 10 });
+      expect(g.res.status).toHaveBeenCalledWith(409);
+      expect(g.role.removeUser).not.toHaveBeenCalled();
+    });
+
+    it('edit_role_users answers 409 and keeps the users', async function () {
+      const g = guarded(function (ctx) { ctx.ldap_helper.validate_users_exist.mockResolvedValue([]); });
+
+      g.ctx.service.edit_role_users({ role_id: { value: 1 }, data: { value: [] } }, g.res, jest.fn());
+      await flush(5);
+
+      expect(g.ctx.admin_guard.check).toHaveBeenCalledWith(g.role, { users_count: 0 });
+      expect(g.res.status).toHaveBeenCalledWith(409);
+      expect(g.role.setUsers).not.toHaveBeenCalled();
+    });
+
+    it('edit_role_groups answers 409 and keeps the groups', async function () {
+      const g = guarded(function (ctx) { ctx.ldap_helper.validate_ldap_groups_exist.mockResolvedValue([]); });
+
+      g.ctx.service.edit_role_groups({ role_id: { value: 1 }, data: { value: [] } }, g.res, jest.fn());
+      await flush(5);
+
+      expect(g.ctx.admin_guard.check).toHaveBeenCalledWith(g.role, { groups_count: 0 });
+      expect(g.res.status).toHaveBeenCalledWith(409);
+      expect(g.role.setGroups).not.toHaveBeenCalled();
+    });
+
+    it('answers 500 when the guard itself fails', async function () {
+      const g = guarded(function (ctx) { ctx.admin_guard.check.mockRejectedValue(new Error('db')); });
+
+      g.ctx.service.delete_role({ role_id: { value: 1 } }, g.res, jest.fn());
+      await flush(5);
+
+      expect(g.res.status).toHaveBeenCalledWith(500);
+      expect(g.role.destroy).not.toHaveBeenCalled();
     });
   });
 });

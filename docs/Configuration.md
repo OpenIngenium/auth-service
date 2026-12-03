@@ -15,8 +15,10 @@ The service is configured almost entirely through **environment variables**, rea
 | `MYSQL_HOST` | `auth_service_mysql` | same | MySQL host. This default value is only reachable if MySQL is provisioned under that hostname (e.g. a container named/aliased `auth_service_mysql`); the repository does not include orchestration files that create such a container, so this variable normally must be set explicitly (see the root [README's Prerequisites](../README.md#prerequisites)) |
 | `PUBLIC_PEM` | `''` | `app.js` (JWT verify), `node_funcs.js` (`parse_username`), `jwt_helper.js` | RSA **public** key (PEM text, not a file path) used to verify JWTs (`RS256`) |
 | `PRIVATE_PEM` | `''` | `jwt_helper.js` (`encode_token`) | RSA **private** key (PEM text) used to sign JWTs |
-| `USERNAME` | `''` | `env_config.test_user`, used in `app.js` `basicAuth` handler and `RoleService.validate_users_and_groups` | Configured local test account username (bypasses LDAP/RSA) |
-| `PASSWORD` | `''` | `env_config.test_pass`, `app.js` `basicAuth` handler | Configured local test account password |
+| `USERNAME` | `''` | `env_config.test_user`, used in `app.js` `basicAuth` handler and `RoleService.validate_users_and_groups` | Configured local test account username (bypasses LDAP/RSA unless `ALLOW_TEST_USER=false`) |
+| `PASSWORD` | `''` | `env_config.test_pass`, `api/helpers/security_handlers.js` `basicAuth` handler | Configured local test account password |
+| `ALLOW_TEST_USER` | unset (on) | `env_config.allow_test_user`, `security_handlers.js`, `RoleService.validate_users_and_groups` | The `USERNAME`/`PASSWORD` test account is honoured (it skips LDAP/RSA) whenever those are set, as before. Set `false` to turn it off. A warning is logged at start-up and at every test-account login. Do not use the test account in production |
+| `LDAP_TIMEOUT_MS` | `30000` (30 s) | `api/helpers/ldap_timeout.js` | An LDAP search or bind that has not answered in this time is abandoned instead of hanging. A bind that times out is answered like a wrong password (401). A group lookup that times out after a successful bind makes login answer 503 |
 | `LONG_EXPIRE` | `43200` (seconds = 12h) | `jwt_helper.refresh_token` | Maximum age (from original issuance) a token may reach `/refresh_token` |
 | `AUTH_METHOD` | `password` | `app.js` `basicAuth` handler | `password` → LDAP bind; `rsa` → RSA SecurID MFA. Can be overridden per-request via the `X-AUTH-METHOD` header |
 | `LDAP_URL` | `''` | `authenticate.js`, `ldap_helper.js` | LDAP server URL for bind/search operations |

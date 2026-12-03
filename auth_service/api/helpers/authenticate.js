@@ -7,15 +7,23 @@ var uuid = require('uuid');
 var Promise = require('bluebird');
 const node_funcs = require('../../node_funcs.js');
 const env_config = require('../../env_config.js');
+const ldap_escape = require('./ldap_escape.js');
+const ldap_timeout = require('./ldap_timeout.js');
 
 const log = node_funcs.log;
 
 module.exports.ldap_authenticate = function ldap_authenticate(username, password) {
+    // an empty password turns the LDAP simple bind into an unauthenticated bind
+    if (!username || !password) {
+        log.warning('LDAP authentication refused: username and password are required.');
+        return Promise.resolve(false);
+    }
+
     var ldapUrl = env_config.ldap_url;
     var dc = "ou=personnel," + env_config.ldap_base_dn;
-    var userdn = "uid=" + username + "," + dc;
+    var userdn = "uid=" + ldap_escape.escape_dn(username) + "," + dc;
     var opts = {
-        filter: '(&(objectclass=person)(uid=' + username + '))',
+        filter: '(&(objectclass=person)(uid=' + ldap_escape.escape_filter(username) + '))',
         scope: 'sub'
     }
 
@@ -30,7 +38,7 @@ module.exports.ldap_authenticate = function ldap_authenticate(username, password
             log.warning('LDAP error in authenticate function:', util.inspect(err));
         });
 
-        return new Promise(function(resolve, reject) {
+        return ldap_timeout.bounded(new Promise(function(resolve, reject) {
             client.bind(userdn, password, function(err, result) {
                 if (err) {
                     if (err instanceof ldap.InvalidCredentialsError) {
@@ -45,7 +53,10 @@ module.exports.ldap_authenticate = function ldap_authenticate(username, password
                 }
                 client.destroy();
             })
-        })
+        }), client).catch(function() {
+            // LDAP did not answer in time
+            return false;
+        });
     } catch(err) {
         log.warning("Unkown General LDAP Error ", util.inspect(err));
         return new Promise((resolve, reject) => resolve(false));
@@ -53,6 +64,11 @@ module.exports.ldap_authenticate = function ldap_authenticate(username, password
 }
 
 module.exports.rsa_authenticate = async function rsa_authenticate(username, passcode) {
+    if (!username || !passcode) {
+        log.warning('RSA authentication refused: username and passcode are required.');
+        return false;
+    }
+
     const initUrl = `${env_config.RSA_URL}/initialize`;
     const initPayload = {
         clientId: env_config.RSA_CLIENT_ID,

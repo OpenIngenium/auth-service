@@ -175,4 +175,14 @@ describe('login_helper', function () {
       expect(result).toEqual([g1]);
     });
   });
+
+  describe('getPermission failures', function () {
+    it('rejects when LDAP cannot be asked, so callers can answer instead of hanging', async function () {
+      const ctx = loadHelper();
+      ctx.models.User.findOne.mockResolvedValue(null);
+      ctx.ldap_helper.getGroupsForUser.mockRejectedValue(undefined);
+
+      await expect(ctx.helper.getPermission('jdoe')).rejects.toBeUndefined();
+    });
+  });
 });

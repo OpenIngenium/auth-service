@@ -35,15 +35,6 @@ module.exports = {
       functions: 100,
       statements: 100,
       lines: 100
-    },
-    // edit_role_groups() contains an unreachable ReferenceError branch (uses an
-    // undefined `invalid_groups`); the two dead lines are preserved unchanged
-    // per Phase 7 (behavior preservation) rather than "fixed" to hit 100%.
-    './api/controllers/RoleService.js': {
-      branches: 100,
-      functions: 100,
-      statements: 99,
-      lines: 99
     }
   }
 };
