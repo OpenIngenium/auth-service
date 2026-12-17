@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const _ = require('lodash');
 const basicAuth = require('basic-auth');
@@ -23,6 +24,26 @@ if (test_user_enabled() && env_config.test_user.trim() && env_config.test_pass.t
 }
 
 exports.test_user_enabled = test_user_enabled;
+
+if (!env_config.MCP_SERVICE_SECRET) {
+    log.warning("MCP_SERVICE_SECRET is not set. API key exchange (POST /api_keys/token) is disabled.");
+}
+
+function sha256(value) {
+    return crypto.createHash('sha256').update(String(value)).digest();
+}
+
+// Only MCP servers know MCP_SERVICE_SECRET. Fails closed when it is not configured.
+exports.mcpServiceAuth = function mcpServiceAuth(req, authOrSecDef, secret, callback) {
+    const expected = env_config.MCP_SERVICE_SECRET;
+    if (expected && secret && crypto.timingSafeEqual(sha256(secret), sha256(expected))) {
+        callback();
+    } else {
+        const err = new Error("Unauthorized.");
+        err.statusCode = 401;
+        callback(err);
+    }
+}
 
 exports.ingenium_auth = function ingenium_auth(req, authOrSecDef, scopesOrApiKey, callback) {
     var token = jwtHelper.get_jwt_from_header(req);

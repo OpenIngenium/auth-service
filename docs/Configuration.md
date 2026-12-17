@@ -27,6 +27,7 @@ The service is configured almost entirely through **environment variables**, rea
 | `RSA_URL` | `https://tfa-primary.example.com:5555/mfa/v1_1/authn` | `authenticate.js` (`rsa_authenticate`) | RSA SecurID MFA API base URL |
 | `RSA_CLIENT_ID` | `jw1` | `authenticate.js` | RSA MFA `clientId` |
 | `RSA_CLIENT_KEY` | `''` | `authenticate.js` | RSA MFA `client-key` header |
+| `MCP_SERVICE_SECRET` | `''` | `env_config.MCP_SERVICE_SECRET`, `security_handlers.mcpServiceAuth` | Shared secret that MCP servers send as the `X-MCP-Service-Secret` header to exchange an API key for a JWT (`POST /api_keys/token`). Compared in constant time. **Fails closed**: when empty, the exchange rejects every call, and a warning is logged at start-up. Use a long random value and treat it like `PRIVATE_PEM` |
 | `PORT` *(not read via `env_config`; read directly as `process.env.PORT`)* | `8080` (via `env_config.PORT`) | `app.js` | HTTP listen port |
 | `LOG_LEVEL` *(read directly as `process.env.LOG_LEVEL`, not via `env_config`)* | `debug` | `node_funcs.js` (winston logger level) | Controls the actual verbosity of `node_funcs.log` |
 | `LOG_FILE_PATH` | unset (Console transport only) | `node_funcs.js` | If set, adds a rotating file transport (`maxsize: 5MB`, `maxFiles: 2`) alongside the console transport |

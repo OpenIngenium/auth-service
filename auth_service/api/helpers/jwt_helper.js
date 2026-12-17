@@ -10,6 +10,7 @@ const models = require('../../server/models/index.js');
 const fs = require('fs');
 const path = require('path');
 const uuid = require('uuid');
+const apiKeyHelper = require('./api_key_helper.js');
 
 const ACCESS_TOKEN_TIMEOUT = env_config.ACCESS_TOKEN_TIMEOUT;
 const TEN_SEC_OFFSET = env_config.TEN_SEC_OFFSET;
@@ -58,10 +59,21 @@ exports.create_access_token = async function(username, permission) {
     return {"token": token, "access_token_timeout": ACCESS_TOKEN_TIMEOUT};
 }
 
+// An API key is not a user, so unlike create_access_token this does not touch the User table.
+exports.create_api_key_token = function(key_id) {
+    var token = encode_token(`${apiKeyHelper.USERNAME_PREFIX}${key_id}`, {scopes: apiKeyHelper.API_KEY_SCOPES, roles: []}, uuid.v4());
+    log.info(`API key access token created. key id: ${key_id}`);
+    return {"token": token, "access_token_timeout": ACCESS_TOKEN_TIMEOUT};
+}
+
 exports.refresh_token = async function(access_token) {
     var decoded = decode_jwt(access_token);
     if (decoded == null) {
         log.warning("Refresh token couldn't be issued, problem decoding the passed token.");
+        return null;
+    } else if (decoded.username.startsWith(apiKeyHelper.USERNAME_PREFIX)) {
+        // a deleted API key must stop working when its token expires, so the key has to be exchanged again
+        log.warning("Refresh token couldn't be issued, API key tokens cannot be refreshed.");
         return null;
     } else {
         var jti = decoded.jti;

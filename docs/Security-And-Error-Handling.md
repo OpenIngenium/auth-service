@@ -18,6 +18,10 @@ If `X-AUTH-METHOD` doesn't match the server's configured `AUTH_METHOD`, `app.js`
 
 **Authentication only produces a session if the user also has at least one effective permission.** `AuthenticationService.login` calls `login_helper.getPermission` after successful authentication and returns `401 Unauthorized` if the resolved `scopes` array is empty — see [Architecture → RBAC resolution](./Architecture.md#rbac-resolution-how-a-users-effective-permissions-are-computed).
 
+## API keys and the MCP servers' shared secret
+
+API keys (`/api_keys`) are managed by admins and exchanged for a short-lived `basic` JWT at `POST /api_keys/token`. Only a SHA-256 hash of each key is stored, and the full key is shown once at creation. The exchange is protected by the `mcpServiceAuth` security handler (`security_handlers.js`): the `X-MCP-Service-Secret` header must equal `MCP_SERVICE_SECRET` (SHA-256 digests compared with `crypto.timingSafeEqual`). If the variable is empty the exchange rejects every call. A wrong secret answers `401` before the database is queried. The Main Server's proxy must only let the MCP server's address reach the path (the Ingenium deployment allows `ING_ANALYTICS_IP`, the Analytics VM, and answers `403` to everyone else) — see [API Reference → API keys](./Api-Reference.md#api-keys). API key tokens cannot be refreshed, so a deleted key stops working when its last token expires (`ACCESS_TOKEN_TIMEOUT`).
+
 ## Token issuance & verification (JWT)
 
 - **Algorithm:** `RS256` exclusively — both signing (`jwt_helper.js#encode_token`, using `PRIVATE_PEM`) and verification (`app.js`'s `ingenium_auth` handler and `jwt_helper.js#decode_jwt`, using `PUBLIC_PEM`) pin `algorithms: ['RS256']`. This prevents the classic `alg: none`/HS256-confusion downgrade attack, **provided `PUBLIC_PEM` is only ever used for verification and never accidentally accepted as an HMAC secret** — which the pinned `algorithms` array enforces.
@@ -68,6 +72,7 @@ The **default** security requirement (`admin` scope via `ingenium_auth`) applies
 | `PUBLIC_PEM` (JWT verification key) | Environment variable | Not sensitive by design, but must be supplied directly — there is no orchestration file that provisions it for you (see [Configuration](./Configuration.md#how-environment-variables-are-supplied)). |
 | MySQL root password | `MYSQL_ROOT_PASSWORD` env var (runtime) / hard-coded `pwpwpw` in `server/config.json` (Sequelize CLI only) | `server/config.json` is only used by the Sequelize CLI, not the running app — see [Configuration](./Configuration.md#database-connection-config-auth_serviceserverconfigjson-and-sequelizerc). The hard-coded CLI password should not be assumed to match the runtime credential. |
 | RSA MFA client key | `RSA_CLIENT_KEY` env var | Sent as the `client-key` header to `RSA_URL`. |
+| MCP servers' shared secret | `MCP_SERVICE_SECRET` env var | One value shared with every MCP server (`mcp_<topic>_service`); never logged. Authorises `POST /api_keys/token`. |
 | `.env` file (if used to pass `--env-file` to `docker run`) | Git-ignored (`.gitignore`: `.env`, `secret.*`, `private.pem`) | Not committed; this is the correct pattern, but there is no `.env.example`/`.env.sample` file in the repository to show the expected shape — new developers must reconstruct it from the README and `env_config.js`. |
 
 ## Input validation

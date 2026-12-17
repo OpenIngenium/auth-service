@@ -11,6 +11,8 @@ var test_user = process.env.USERNAME || '';
 var test_pass = process.env.PASSWORD || '';
 // on by default, as before; ALLOW_TEST_USER=false turns the USERNAME/PASSWORD test account off
 var allow_test_user = (process.env.ALLOW_TEST_USER || 'true').trim().toLowerCase() !== 'false';
+// shared secret that MCP servers send as X-MCP-Service-Secret to exchange an API key for a JWT; empty disables the exchange
+var MCP_SERVICE_SECRET = process.env.MCP_SERVICE_SECRET || '';
 var ldap_timeout_ms = parseInt(process.env.LDAP_TIMEOUT_MS, 10) || 30000;
 var long_expire = process.env.LONG_EXPIRE || 43200;
 var AUTH_METHOD = process.env.AUTH_METHOD || 'password';
@@ -29,6 +31,7 @@ module.exports.db_host = db_host;
 module.exports.test_user = test_user;
 module.exports.test_pass = test_pass;
 module.exports.allow_test_user = allow_test_user;
+module.exports.MCP_SERVICE_SECRET = MCP_SERVICE_SECRET;
 module.exports.ldap_timeout_ms = ldap_timeout_ms;
 module.exports.long_expire = long_expire;
 module.exports.AUTH_METHOD = AUTH_METHOD;

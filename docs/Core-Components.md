@@ -47,6 +47,7 @@ Each controller file matches an `x-swagger-router-controller` value in `swagger.
 | `permission.js` | `PermissionService.js` | `get_all_permissions`, `get_groups_for_permission`, `get_permission`, `get_users_for_permission` |
 | `authentication.js` | `AuthenticationService.js` | `login` (forwards `req.params`), `logout`/`refresh_token` (forward the Bearer token extracted via `jwt_helper.get_jwt_from_header(req)`) |
 | `ldap.js` | `LdapService.js` | `search_users`, `search_groups` |
+| `api_key.js` | `ApiKeyService.js` | `get_all_api_keys`, `edit_api_key`, `delete_api_key`, `exchange_api_key`; `create_api_key` also decodes the caller's JWT and passes the username as a fourth argument |
 | `logging.js` | `LoggingService.js` | `health`, `loglevelGET`, `loglevelPOST` |
 
 This delegation contract is directly asserted by `auth_service/tests/unit/controllers_delegators.test.js`, which mocks each `*Service` and checks it is called with the exact `(params, res, next)` (or JWT string) the controller received.
@@ -75,6 +76,11 @@ This delegation contract is directly asserted by `auth_service/tests/unit/contro
 - `get_all_groups` — same `limit`/`offset`/`order`/`q` pattern as `UserService`, plus `rolefilter`, `userfilter`, `scopefilter` (each computed in memory and expanded via `RoleService.get_scopes_and_roles`).
 - `get_group` — single group with scopes/roles attached.
 - `delete_group` — destroys a group by id.
+
+### `ApiKeyService.js`
+- `get_all_api_keys`, `create_api_key`, `edit_api_key`, `delete_api_key` — admin CRUD on the `ApiKeys` table. Responses never include `key_hash`. `create_api_key` returns the full key once and stores only its SHA-256 hash and a display prefix.
+- `exchange_api_key` — looks a presented key up by hash and returns a `basic`-scope JWT from `jwt_helper.create_api_key_token`; updates `last_used_at` without waiting for it.
+- Every handler is wrapped so a database failure answers `500` instead of hanging the request.
 
 ### `PermissionService.js`
 - `get_all_permissions` — flat list of `{id, name, for_venue_group}`.
@@ -105,6 +111,7 @@ Thin pass-through to `ldap_helper.search_users`/`search_groups`, used for autoco
 - `decode_jwt(token)` — `jwt.verify` with `PUBLIC_PEM`/`RS256`; returns `null` (and logs) on any failure.
 - `create_access_token(username, permission)` — bumps `login_expire` (`updateLoggedInStatus`), mints a fresh `jti` (`uuid.v4()`), and signs a new token.
 - `refresh_token(access_token)` — decodes the token; if `(now − oit) < env_config.long_expire` (default `43200`s = 12h) **and** the `jti` is not already blacklisted (`existsAsync`), mints a new token that **reuses the same `jti` and `oit`**. If the 12-hour window has elapsed, returns `{access_token: "error"}`.
+- `create_api_key_token(key_id)` — signs a token for an API key (`username: "apikey:<id>"`, scope `basic`, no roles) with a fresh `jti`. Unlike `create_access_token` it does not touch the `Users` table. `refresh_token` refuses tokens whose username starts with `apikey:`.
 - `get_jwt_from_header(req)` — extracts the token from `Authorization: Bearer <token>`.
 - `is_token_blacklisted(jti)` — `redisClient.getAsync(jti)`; truthy reply ⇒ blacklisted.
 - `updateLoggedInStatus(username, logout)` — writes a formatted `login_expire` timestamp (now, or now+1h unless it's `logout`) onto the `Users` row. This is what the `/users` `loggedin` field and `loggedin` query filter are based on.
@@ -115,6 +122,9 @@ All functions open a fresh `ldapjs` client per call (`create_client`, promisifie
 - `validate_user_exists(name)` / `validate_users_exist(names)` — existence checks against `objectclass=person`.
 - `getGroupsForUser(username)` — intersects the user's LDAP `uniqueMember` groups with groups **already known to the auth DB** (`models.Group.findAll`) — i.e., it will never surface a group Ingenium hasn't seen before.
 - `get_user_info(username)` / `search_users(prefix)` / `search_groups(prefix)` — return `{username, displayName}` / group `cn` lists for autocomplete and user-provisioning.
+
+### `api_key_helper.js`
+- `generate()` — returns `{key, prefix, hash}` for a new key (`ing_mcp_` + 32 random bytes, base64url). `hash(key)` is SHA-256 hex, which is enough because keys are high-entropy random values. Exports the fixed `API_KEY_SCOPES` (`basic`) and the `apikey:` username prefix.
 
 ### `login_helper.js`
 - `getPermission(username)` — the RBAC resolution function; see [Architecture → RBAC resolution](./Architecture.md#rbac-resolution-how-a-users-effective-permissions-are-computed).
@@ -169,7 +179,7 @@ erDiagram
 
 ### Migrations (`server/migrations/`)
 
-Chronological migrations create the join tables and base tables (`20170215*`), then seed data: default `Permissions` (`20170221201539`), the `ingenium-dev` Group + `Admin` Role (`20170519012825`), the configured test account + `test-role` (`20170519012826`), `RolePermissions` for Admin/test-role (`20170607154708`), a `RoleGroups` link for Admin ↔ `ingenium-dev` (`20170607164120`), and finally the `venue_group_id`/`for_venue_group` columns (`20240930000000`). `server/migrate.js` wraps Umzug with CLI subcommands (`status`, `up`/`migrate`, `down`/`reset`, `next`/`migrate-next`, `prev`/`reset-prev`, `reset-hard`) — see [Development & Testing](./Development-And-Testing.md#database-migrations-servermigratejs).
+Chronological migrations create the join tables and base tables (`20170215*`), then seed data: default `Permissions` (`20170221201539`), the `ingenium-dev` Group + `Admin` Role (`20170519012825`), the configured test account + `test-role` (`20170519012826`), `RolePermissions` for Admin/test-role (`20170607154708`), a `RoleGroups` link for Admin ↔ `ingenium-dev` (`20170607164120`), then the `venue_group_id`/`for_venue_group` columns (`20240930000000`), and finally the `ApiKeys` table (`20251216000000`; model `server/models/api_key.js`: `description`, `key_prefix`, `key_hash`, `created_by`, `last_used_at`). `server/migrate.js` wraps Umzug with CLI subcommands (`status`, `up`/`migrate`, `down`/`reset`, `next`/`migrate-next`, `prev`/`reset-prev`, `reset-hard`) — see [Development & Testing](./Development-And-Testing.md#database-migrations-servermigratejs).
 
 ## Cross-references
 

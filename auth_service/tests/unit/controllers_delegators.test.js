@@ -92,6 +92,48 @@ describe('controller delegators', function () {
     );
   });
 
+  describe('api_key.js', function () {
+    function loadApiKeyController(decoded) {
+      const ApiKeyService = {
+        get_all_api_keys: jest.fn(),
+        create_api_key: jest.fn(),
+        edit_api_key: jest.fn(),
+        delete_api_key: jest.fn(),
+        exchange_api_key: jest.fn()
+      };
+      const jwtHelper = {
+        get_jwt_from_header: jest.fn().mockReturnValue('extracted-token'),
+        decode_jwt: jest.fn().mockReturnValue(decoded)
+      };
+      jest.doMock('../../api/controllers/ApiKeyService.js', function () { return ApiKeyService; });
+      jest.doMock('../../api/helpers/jwt_helper.js', function () { return jwtHelper; });
+      return { controller: require('../../api/controllers/api_key.js'), ApiKeyService: ApiKeyService, jwtHelper: jwtHelper };
+    }
+
+    it('forwards the swagger params for list, edit, delete and exchange', function () {
+      const ctx = loadApiKeyController({ username: 'admin1' });
+      const res = mockResponse();
+      const next = jest.fn();
+      ['get_all_api_keys', 'edit_api_key', 'delete_api_key', 'exchange_api_key'].forEach(function (m) {
+        const params = { key: m };
+        ctx.controller[m](makeReq(params), res, next);
+        expect(ctx.ApiKeyService[m]).toHaveBeenCalledWith(params, res, next);
+      });
+    });
+
+    it('create passes the username from the caller JWT to the service', function () {
+      const ctx = loadApiKeyController({ username: 'admin1' });
+      const res = mockResponse();
+      const next = jest.fn();
+      const req = { headers: {}, swagger: { params: { data: 'x' } } };
+
+      ctx.controller.create_api_key(req, res, next);
+
+      expect(ctx.jwtHelper.decode_jwt).toHaveBeenCalledWith('extracted-token');
+      expect(ctx.ApiKeyService.create_api_key).toHaveBeenCalledWith({ data: 'x' }, res, next, 'admin1');
+    });
+  });
+
   describe('authentication.js', function () {
     function loadAuthController() {
       const AuthenticationService = {

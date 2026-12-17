@@ -70,6 +70,7 @@ function mockModels() {
     RolePermission: mockModel(),
     UserGroup: mockModel(),
     UserPermission: mockModel(),
+    ApiKey: mockModel(),
     sequelize: {
       transaction: jest.fn().mockImplementation(function (fn) {
         if (typeof fn === 'function') {

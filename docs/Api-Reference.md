@@ -80,6 +80,20 @@ All under the default `admin` requirement.
 
 > `group.js`/`GroupService.delete_group` is implemented and covered by tests, but — like `add_role_group`/`add_role_user` above — **`swagger.yaml` defines no `delete` operation for `/groups/{group_id}`** (only `get`). It is unreachable via the documented API surface.
 
+## API keys
+
+API keys let MCP servers act towards Ingenium services on a user's behalf (today the dictionary MCP server, `mcp_dict_service`, towards the dictionary service). A key is not tied to one MCP server. Every key carries the fixed scope `basic` (`api_key_helper.API_KEY_SCOPES`); it is not tied to a user or role. Only a hash of the key is stored (`ApiKeys.key_hash`, SHA-256); the full key (`ing_mcp_...`) is returned once, when it is created.
+
+| Method & Path | operationId | Auth | Service function |
+|---|---|---|---|
+| `GET /api_keys` | `get_all_api_keys` | Default (`admin`) | `ApiKeyService.get_all_api_keys` — filters: `offset`, `limit`, `order` (by creation time, default `DESC`). Never returns the key or its hash |
+| `POST /api_keys` | `create_api_key` | Default (`admin`) | `ApiKeyService.create_api_key` — body: `{description}` (required, max 255 characters). `201` with the full `key` in the response only |
+| `PUT /api_keys/{api_key_id}` | `edit_api_key` | Default (`admin`) | `ApiKeyService.edit_api_key` — body: `{description}`; only the description can change |
+| `DELETE /api_keys/{api_key_id}` | `delete_api_key` | Default (`admin`) | `ApiKeyService.delete_api_key` — `204` |
+| `POST /api_keys/token` | `exchange_api_key` | `X-MCP-Service-Secret` header (`mcpServiceAuth`) | `ApiKeyService.exchange_api_key` — body: `{api_key}`. Returns `{access_token, access_token_timeout, key_id, description}`: an RS256 JWT with `username: "apikey:<id>"` and scope `basic` that the dictionary service accepts. `401` for a wrong or missing secret or an unknown key |
+
+`POST /api_keys/token` is meant for MCP servers only. The `mcpServiceAuth` handler compares the header with `MCP_SERVICE_SECRET` in constant time and fails closed when the variable is not set. In the Ingenium deployment the MCP server runs on the Analytics Server VM and calls `https://<main host>/auth_server/api/v2/api_keys/token`; the Main Server's nginx serves that path only to `ING_ANALYTICS_IP` and answers `403` to every other caller (the UI dev server never forwards it and answers `404`). An MCP server on the same docker network can call `http://auth_service:8080/api/v2/api_keys/token` directly. The key travels in the request body, never in the URL. Tokens issued for a key cannot be refreshed through `/refresh_token`: the key has to be exchanged again, so deleting a key stops new tokens within `ACCESS_TOKEN_TIMEOUT`.
+
 ## LDAP lookups (autocomplete)
 
 | Method & Path | operationId | Auth | Service function |
