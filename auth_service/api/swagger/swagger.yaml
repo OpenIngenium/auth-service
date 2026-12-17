@@ -36,6 +36,11 @@ securityDefinitions:
   basicAuth:
     type: basic
     description: Basic authentication (username, password)
+  mcpServiceAuth:
+    type: apiKey
+    in: header
+    name: X-MCP-Service-Secret
+    description: Shared secret (MCP_SERVICE_SECRET) that only MCP servers know. Required to exchange an API key for a JWT.
 
 security:
   - ingenium_auth:
@@ -969,6 +974,188 @@ paths:
             $ref: "#/definitions/ErrorResponse"
 
   ############################
+  ###       API KEYS       ###
+  ############################
+
+  /api_keys:
+    x-swagger-router-controller: api_key
+    get:
+      tags:
+        - api_key
+      description: Get all API keys (the key itself and its hash are never returned)
+      operationId: get_all_api_keys
+      parameters:
+        - name: limit
+          in: query
+          description: result limit
+          type: integer
+        - name: offset
+          in: query
+          description: offset for the pagination
+          type: integer
+        - name: order
+          in: query
+          description: ascending or descending order of creation time (default DESC)
+          type: string
+          enum:
+            - ASC
+            - DESC
+      responses:
+        200:
+          description: Success. a list of API keys
+          schema:
+            type: object
+            properties:
+              total:
+                type: integer
+              results:
+                type: array
+                items:
+                  $ref: "#/definitions/api_key_info"
+        401:
+          description: Unauthorized (credentials provided, user doesn't have access to resource)
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        403:
+          description: Forbidden (improper or no credentials provided)
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        default:
+          description: General Error
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+    post:
+      tags:
+        - api_key
+      description: Creates a new API key. The full key is returned only in this response.
+      operationId: create_api_key
+      parameters:
+        - name: data
+          in: body
+          description: the description of the API key
+          required: true
+          schema:
+            $ref: "#/definitions/api_key_post"
+      responses:
+        201:
+          description: Created. Returns the key once, it cannot be retrieved again.
+          schema:
+            $ref: "#/definitions/api_key_created"
+        400:
+          description: Bad Request. The description is missing, empty or too long.
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        401:
+          description: Unauthorized (credentials provided, user doesn't have access to resource)
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        403:
+          description: Forbidden (improper or no credentials provided)
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        default:
+          description: General Error
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+
+  /api_keys/token:
+    x-swagger-router-controller: api_key
+    post:
+      tags:
+        - api_key
+      description: Exchanges an API key for a short-lived JWT with the basic scope. Only MCP servers (holders of the shared service secret) can call this; the reverse proxy must only allow the MCP server's address to reach it.
+      operationId: exchange_api_key
+      security:
+        - mcpServiceAuth: []
+      parameters:
+        - name: data
+          in: body
+          description: the API key to exchange
+          required: true
+          schema:
+            $ref: "#/definitions/api_key_token_request"
+      responses:
+        200:
+          description: A JWT for the key
+          schema:
+            $ref: "#/definitions/api_key_token_response"
+        401:
+          description: Wrong or missing service secret, or unknown API key
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        default:
+          description: General Error
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+
+  /api_keys/{api_key_id}:
+    x-swagger-router-controller: api_key
+    put:
+      tags:
+        - api_key
+      description: Edit the description of an API key
+      operationId: edit_api_key
+      parameters:
+        - $ref: "#/parameters/api_key_id"
+        - name: data
+          in: body
+          description: the new description of the API key
+          required: true
+          schema:
+            $ref: "#/definitions/api_key_post"
+      responses:
+        200:
+          description: API key edited successfully
+          schema:
+            $ref: "#/definitions/api_key_info"
+        400:
+          description: Bad Request. The description is missing, empty or too long.
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        401:
+          description: Unauthorized (credentials provided, user doesn't have access to resource)
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        403:
+          description: Forbidden (improper or no credentials provided)
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        404:
+          description: API key not found
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        default:
+          description: General Error
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+    delete:
+      tags:
+        - api_key
+      description: Delete an API key. It can no longer be exchanged for a JWT.
+      operationId: delete_api_key
+      parameters:
+        - $ref: "#/parameters/api_key_id"
+      responses:
+        204:
+          description: API key deleted
+        401:
+          description: Unauthorized (credentials provided, user doesn't have access to resource)
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        403:
+          description: Forbidden (improper or no credentials provided)
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        404:
+          description: API key not found
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+        default:
+          description: General Error
+          schema:
+            $ref: "#/definitions/ErrorResponse"
+
+  ############################
   ###        LDAP          ###
   ############################
   /ldap/groups:
@@ -1292,6 +1479,74 @@ definitions:
       updatedAt:
         type: string
 
+  api_key_info:
+    type: object
+    properties:
+      id:
+        type: integer
+      description:
+        type: string
+      key_prefix:
+        type: string
+      created_by:
+        type: string
+        description: administrator who created the key (omitted when unknown)
+      last_used_at:
+        type: string
+        description: when the key was last exchanged for a token (omitted until it is first used)
+      createdAt:
+        type: string
+      updatedAt:
+        type: string
+
+  api_key_created:
+    type: object
+    properties:
+      id:
+        type: integer
+      description:
+        type: string
+      key_prefix:
+        type: string
+      created_by:
+        type: string
+        description: administrator who created the key (omitted when unknown)
+      createdAt:
+        type: string
+      updatedAt:
+        type: string
+      key:
+        type: string
+        description: the full API key, shown only once
+
+  api_key_post:
+    type: object
+    required:
+      - description
+    properties:
+      description:
+        type: string
+
+  api_key_token_request:
+    type: object
+    required:
+      - api_key
+    properties:
+      api_key:
+        type: string
+
+  api_key_token_response:
+    type: object
+    properties:
+      access_token:
+        type: string
+      access_token_timeout:
+        type: string
+      key_id:
+        type: integer
+      description:
+        type: string
+
   ErrorResponse:
     required:
       - message
@@ -1323,4 +1578,10 @@ parameters:
     required: true
     in: path
     description: the id of the group
+    type: integer
+  api_key_id:
+    name: api_key_id
+    required: true
+    in: path
+    description: the id of the API key
     type: integer

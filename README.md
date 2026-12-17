@@ -147,6 +147,7 @@ Runtime configuration is environment-variable driven (`auth_service/env_config.j
 | `RSA_URL` | `https://tfa-primary.example.com:5555/mfa/v1_1/authn` | RSA Authentication API base URL |
 | `RSA_CLIENT_ID` | `jw1` | RSA Authentication API client ID |
 | `RSA_CLIENT_KEY` | *(empty)* | RSA Authentication API client key |
+| `MCP_SERVICE_SECRET` | *(empty)* | Shared secret that MCP servers send as `X-MCP-Service-Secret` to exchange an API key for a JWT (`POST /api_keys/token`). When empty the exchange is disabled |
 | `PORT` | `8080` | HTTP port the service listens on |
 | `LOG_LEVEL` | `debug` | Winston log level: `critical`, `error`, `warning`, `info`, `debug`, `trace` |
 | `LOG_FILE_PATH` | *(unset)* | If set, also writes logs to this file (rotated at 5MB, 2 files) |

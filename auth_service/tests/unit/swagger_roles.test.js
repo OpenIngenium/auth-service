@@ -63,12 +63,23 @@ describe('swagger.yaml role operations', function () {
 
   it('only the documented operations are open to basic or to HTTP Basic authentication', function () {
     const open = operations.filter(function (op) { return op.security !== undefined; }).map(function (op) { return op.id; }).sort();
-    expect(open).toEqual(['health', 'login', 'logout', 'refresh_token', 'search_groups', 'search_users']);
+    expect(open).toEqual(['exchange_api_key', 'health', 'login', 'logout', 'refresh_token', 'search_groups', 'search_users']);
   });
 
   it('lists every scope the UI role dialog and the services know', function () {
     expect(Object.keys(spec.securityDefinitions.ingenium_auth.scopes).sort()).toEqual([
       'admin', 'author', 'basic', 'config_mgmt', 'execute:other', 'execute:sit', 'execute:testbed', 'execute:wsts', 'redline'
     ]);
+  });
+
+  it('only the API key exchange needs the MCP service secret, and the other API key operations need admin', function () {
+    const apiKeyOperations = operations.filter(function (op) { return op.controller === 'api_key'; });
+    const exchange = apiKeyOperations.filter(function (op) { return op.id === 'exchange_api_key'; })[0];
+    expect(exchange.security).toEqual([{ mcpServiceAuth: [] }]);
+    expect(spec.securityDefinitions.mcpServiceAuth).toMatchObject({ type: 'apiKey', in: 'header', name: 'X-MCP-Service-Secret' });
+    expect(apiKeyOperations.map(function (op) { return op.id; }).sort()).toEqual(['create_api_key', 'delete_api_key', 'edit_api_key', 'exchange_api_key', 'get_all_api_keys']);
+    apiKeyOperations.filter(function (op) { return op.id !== 'exchange_api_key'; }).forEach(function (op) {
+      expect(op.security).toBeUndefined();
+    });
   });
 });

@@ -204,6 +204,23 @@ describe('jwt_helper', function () {
     });
   });
 
+  describe('create_api_key_token', function () {
+    it('signs a basic-scope token for the key without touching the User table', function () {
+      const ctx = loadJwtHelper();
+
+      const result = ctx.jwtHelper.create_api_key_token(7);
+
+      const signedPayload = ctx.jwt.sign.mock.calls[0][0];
+      expect(signedPayload.username).toBe('apikey:7');
+      expect(signedPayload.scopes).toEqual([{ scope: 'basic', venue_group_id: '' }]);
+      expect(signedPayload.roles).toEqual([]);
+      expect(signedPayload.jti).toBe('fixed-uuid');
+      expect(ctx.jwt.sign.mock.calls[0][2].algorithm).toBe('RS256');
+      expect(ctx.models.User.update).not.toHaveBeenCalled();
+      expect(result).toEqual({ token: 'signed.jwt.token', access_token_timeout: '3410s' });
+    });
+  });
+
   describe('refresh_token', function () {
     it('returns null when the token cannot be decoded', async function () {
       const ctx = loadJwtHelper();
@@ -213,6 +230,20 @@ describe('jwt_helper', function () {
 
       expect(result).toBeNull();
       expect(ctx.log.warning).toHaveBeenCalled();
+    });
+
+    it('refuses to refresh an API key token so a deleted key stops working', async function () {
+      const ctx = loadJwtHelper();
+      ctx.jwt.verify.mockReturnValue({
+        username: 'apikey:7', jti: 'jti1', oit: Math.floor(Date.now() / 1000),
+        scopes: [{ scope: 'basic', venue_group_id: '' }], roles: []
+      });
+
+      const result = await ctx.jwtHelper.refresh_token('apikeytoken');
+
+      expect(result).toBeNull();
+      expect(ctx.jwt.sign).not.toHaveBeenCalled();
+      expect(ctx.redis.redisClient.existsAsync).not.toHaveBeenCalled();
     });
 
     it('issues a new token when within long_expire and not blacklisted', async function () {

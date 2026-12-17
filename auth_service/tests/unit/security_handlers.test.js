@@ -9,7 +9,7 @@ const { withEnv, flush } = require('./mocks/testHelpers.js');
 
 function load(env) {
   const restore = withEnv(Object.assign({
-    USERNAME: undefined, PASSWORD: undefined, ALLOW_TEST_USER: undefined, AUTH_METHOD: undefined
+    USERNAME: undefined, PASSWORD: undefined, ALLOW_TEST_USER: undefined, AUTH_METHOD: undefined, MCP_SERVICE_SECRET: 'service-secret'
   }, env || {}));
 
   const jwt = { verify: jest.fn() };
@@ -114,6 +114,66 @@ describe('security_handlers', function () {
       ctx.handlers.ingenium_auth(request(), {}, ['basic'], cb);
 
       expect(cb).toHaveBeenCalledWith({ message: 'jwt expired', code: 401 });
+    });
+  });
+
+  describe('mcpServiceAuth', function () {
+    it('accepts the shared service secret', function () {
+      ctx = load();
+      const cb = jest.fn();
+
+      ctx.handlers.mcpServiceAuth(request(), {}, 'service-secret', cb);
+
+      expect(cb).toHaveBeenCalledWith();
+    });
+
+    it('rejects a wrong secret with 401', function () {
+      ctx = load();
+      const cb = jest.fn();
+
+      ctx.handlers.mcpServiceAuth(request(), {}, 'service-secreu', cb);
+
+      expect(cb.mock.calls[0][0]).toMatchObject({ message: 'Unauthorized.', statusCode: 401 });
+      expect(cb.mock.calls[0][0]).toBeInstanceOf(Error);
+    });
+
+    it('rejects a secret of a different length without throwing', function () {
+      ctx = load();
+      const cb = jest.fn();
+
+      ctx.handlers.mcpServiceAuth(request(), {}, 'short', cb);
+
+      expect(cb.mock.calls[0][0].statusCode).toBe(401);
+    });
+
+    it('rejects a missing secret', function () {
+      ctx = load();
+      const cb = jest.fn();
+
+      ctx.handlers.mcpServiceAuth(request(), {}, undefined, cb);
+
+      expect(cb.mock.calls[0][0].statusCode).toBe(401);
+    });
+
+    it('fails closed when no secret is configured, even for an empty secret', function () {
+      ctx = load({ MCP_SERVICE_SECRET: '' });
+      const cb = jest.fn();
+
+      ctx.handlers.mcpServiceAuth(request(), {}, '', cb);
+
+      expect(cb.mock.calls[0][0].statusCode).toBe(401);
+    });
+
+    it('warns at start up when no secret is configured', function () {
+      ctx = load({ MCP_SERVICE_SECRET: '' });
+
+      expect(ctx.log.warning).toHaveBeenCalledWith(expect.stringMatching(/MCP_SERVICE_SECRET is not set/));
+    });
+
+    it('does not warn when a secret is configured', function () {
+      ctx = load();
+
+      expect(ctx.log.warning).not.toHaveBeenCalled();
     });
   });
 

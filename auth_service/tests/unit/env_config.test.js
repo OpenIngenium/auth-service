@@ -16,7 +16,7 @@ describe('env_config', function () {
     'MYSQL_HOST', 'PUBLIC_PEM', 'PRIVATE_PEM', 'USERNAME', 'PASSWORD',
     'LONG_EXPIRE', 'AUTH_METHOD', 'LDAP_URL', 'LDAP_BASE_DN',
     'LDAP_GROUP_OBJECTCLASS', 'RSA_URL', 'RSA_CLIENT_ID', 'RSA_CLIENT_KEY',
-    'ALLOW_TEST_USER', 'LDAP_TIMEOUT_MS'
+    'ALLOW_TEST_USER', 'LDAP_TIMEOUT_MS', 'MCP_SERVICE_SECRET'
   ];
 
   function clearEnv() {
@@ -52,6 +52,7 @@ describe('env_config', function () {
     expect(cfg.PRIVATE_PEM).toBe('');
     expect(cfg.allow_test_user).toBe(true);
     expect(cfg.ldap_timeout_ms).toBe(30000);
+    expect(cfg.MCP_SERVICE_SECRET).toBe('');
   });
 
   it('exposes fixed constants regardless of environment', function () {
@@ -85,6 +86,7 @@ describe('env_config', function () {
     process.env.RSA_URL = 'https://rsa.example.com';
     process.env.RSA_CLIENT_ID = 'client99';
     process.env.RSA_CLIENT_KEY = 'key99';
+    process.env.MCP_SERVICE_SECRET = 'mcp99';
 
     const cfg = require('../../env_config.js');
 
@@ -105,6 +107,7 @@ describe('env_config', function () {
     expect(cfg.RSA_URL).toBe('https://rsa.example.com');
     expect(cfg.RSA_CLIENT_ID).toBe('client99');
     expect(cfg.RSA_CLIENT_KEY).toBe('key99');
+    expect(cfg.MCP_SERVICE_SECRET).toBe('mcp99');
   });
 
   it('allows the test user unless ALLOW_TEST_USER is false', function () {

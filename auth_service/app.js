@@ -92,7 +92,8 @@ var config = {
 };
 config.swaggerSecurityHandlers = {
     ingenium_auth: securityHandlers.ingenium_auth,
-    basicAuth: securityHandlers.basicAuth
+    basicAuth: securityHandlers.basicAuth,
+    mcpServiceAuth: securityHandlers.mcpServiceAuth
 };
 
 
