@@ -12,8 +12,9 @@ const MAX_DESCRIPTION_LENGTH = 255;
 // key_hash is never returned
 const PUBLIC_ATTRIBUTES = ["id", "description", "key_prefix", "created_by", "last_used_at", "createdAt", "updatedAt"];
 
+// The spec is Swagger 2.0, which has no nullable type and validates responses, so fields without a value are left out
 function public_view(row) {
-  return _.pick(row.toJSON(), PUBLIC_ATTRIBUTES);
+  return _.omitBy(_.pick(row.toJSON(), PUBLIC_ATTRIBUTES), _.isNil);
 }
 
 function clean_description(data) {

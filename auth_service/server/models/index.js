@@ -25,7 +25,9 @@ try{
     "database": env_config.db_name,
     "host": env_config.db_host, 
     "dialect": "mysql",
-    "logging": false
+    "logging": false,
+    // 4-byte characters (emoji) are lost on the driver's default 3-byte utf8 connection
+    "dialectOptions": { "charset": "utf8mb4" }
   });
 } catch(e) {
   log.warn("Could not establish connection with MySQL, try rebuilding & rerunning.");

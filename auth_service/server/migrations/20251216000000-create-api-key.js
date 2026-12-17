@@ -35,7 +35,8 @@ module.exports = {
         allowNull: false,
         type: Sequelize.DATE
       }
-    });
+    // utf8mb4 so that descriptions in any script (and emoji) survive; the database default is latin1
+    }, { charset: 'utf8mb4', collate: 'utf8mb4_unicode_ci' });
   },
   down: function(queryInterface, Sequelize) {
     return queryInterface.dropTable('ApiKeys');

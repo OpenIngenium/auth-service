@@ -1489,13 +1489,11 @@ definitions:
       key_prefix:
         type: string
       created_by:
-        type:
-          - string
-          - 'null'
+        type: string
+        description: administrator who created the key (omitted when unknown)
       last_used_at:
-        type:
-          - string
-          - 'null'
+        type: string
+        description: when the key was last exchanged for a token (omitted until it is first used)
       createdAt:
         type: string
       updatedAt:
@@ -1511,9 +1509,8 @@ definitions:
       key_prefix:
         type: string
       created_by:
-        type:
-          - string
-          - 'null'
+        type: string
+        description: administrator who created the key (omitted when unknown)
       createdAt:
         type: string
       updatedAt:

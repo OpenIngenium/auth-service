@@ -64,6 +64,22 @@ describe('ApiKeyService', function () {
       expect(body.results[0].description).toBe('my key');
     });
 
+    it('leaves out fields without a value, because the Swagger 2.0 spec has no nullable type and validates responses', async function () {
+      const ctx = loadService();
+      ctx.models.ApiKey.findAndCountAll.mockResolvedValue({ count: 2, rows: [
+        keyRow({ last_used_at: null, created_by: null }),
+        keyRow({ id: 2, last_used_at: '2026-01-02T03:04:05.000Z', created_by: 'admin1' })
+      ] });
+      const res = mockResponse();
+
+      await ctx.service.get_all_api_keys(listArgs(), res, jest.fn());
+
+      const [unused, used] = res.json.mock.calls[0][0].results;
+      expect(unused).not.toHaveProperty('last_used_at');
+      expect(unused).not.toHaveProperty('created_by');
+      expect(used).toMatchObject({ last_used_at: '2026-01-02T03:04:05.000Z', created_by: 'admin1' });
+    });
+
     it('applies limit, offset and ASC order', async function () {
       const ctx = loadService();
       const res = mockResponse();
